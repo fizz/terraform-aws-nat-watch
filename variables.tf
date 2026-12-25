@@ -13,6 +13,16 @@ variable "tags" {
   description = "Tags for every resource the module creates."
   type        = map(string)
   default     = {}
+
+  # AWS checks tags only when it creates something, so a bad one passes the plan
+  # and then fails the apply once for each resource.
+  validation {
+    condition = alltrue([
+      for key, value in var.tags :
+      can(regex("^[\\p{L}\\p{Z}\\p{N}_.:/=+@-]{1,128}$", key)) && can(regex("^[\\p{L}\\p{Z}\\p{N}_.:/=+@-]{0,256}$", value))
+    ])
+    error_message = "Tag keys and values take letters, digits, spaces and _ . : / = + - @ only. No commas or parentheses. Keys stop at 128 characters, values at 256."
+  }
 }
 
 # ---------------------------------------------------------------------------

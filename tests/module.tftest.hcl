@@ -618,3 +618,22 @@ run "an_unknown_severity_is_refused" {
 
   expect_failures = [var.notify_min_severity]
 }
+
+# AWS refuses these characters only at apply, with one error for each resource.
+run "a_tag_aws_would_refuse_fails_at_plan" {
+  command = plan
+
+  variables {
+    tags = { Purpose = "live test, delete later" }
+  }
+
+  expect_failures = [var.tags]
+}
+
+run "ordinary_tags_pass" {
+  command = plan
+
+  variables {
+    tags = { Owner = "ops@example.com", "team:cost" = "a/b_c = 1 + 2 - 3. ünï", Empty = "" }
+  }
+}
