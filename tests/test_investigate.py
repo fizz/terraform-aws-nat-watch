@@ -517,12 +517,52 @@ def test_a_message_that_failed_fails_the_run(name_it, account):
 # ---- the rest ------------------------------------------------------------------
 
 
-def test_a_drill_says_so_and_never_says_it_is_over(name_it, account):
+def test_a_drill_says_it_is_one_and_what_it_proved(name_it, account):
     account.alarms[0]["Threshold"] = -1.0
     worker(account)
     account.rows = moved("10.0.1.5", OUTSIDE, 0.01)
     name_it(Drill="true")
-    assert sent(account)[0].startswith("FIRE DRILL: batch-worker-7 is burning $0.00 an hour")
+    subject, message = sent(account)
+    assert subject == "FIRE DRILL: it works. The busiest one right now is batch-worker-7"
+    assert "Nothing is burning" in message
+    assert "batch-worker-7 (i-0, 10.0.1.5, subnet-one)" in message
+    assert "fire_drill" in message and "a real one" in message
+    assert "burning $" not in message and "if nobody stops it" not in message
+
+
+def test_a_drill_on_an_empty_gateway_still_says_it_works(name_it, account):
+    account.alarms[0]["Threshold"] = -1.0
+    name_it(Drill="true")
+    subject, message = sent(account)
+    assert subject == "FIRE DRILL: it works. Nobody is using nat-0aaa right now"
+    assert "Nothing is burning" in message
+
+
+def test_a_drill_whose_recording_failed_does_not_say_it_works(name_it, account):
+    account.alarms[0]["Threshold"] = -1.0
+    name_it(Drill="true", FlowLogId="none", Problem="UnauthorizedOperation: no")
+    subject, message = sent(account)
+    assert subject == "FIRE DRILL: the alarm works, but nobody could be named"
+    assert "UnauthorizedOperation" in message
+
+
+def test_small_amounts_never_read_as_nothing(investigate):
+    assert investigate.size_text(400) == "400 GB"
+    assert investigate.size_text(1.5) == "1.50 GB"
+    assert investigate.size_text(0.004) == "4.1 MB"
+    assert investigate.size_text(0.000002) == "2.1 KB"
+    assert investigate.money(18) == "$18.00"
+    assert investigate.money(0.0004) == "less than a cent"
+
+
+def test_what_aws_made_says_what_it_is(name_it, account):
+    worker(account)
+    account.interfaces[0].pop("Attachment")
+    account.interfaces[0]["Description"] = "AWS created network interface for directory d-0aa"
+    account.interfaces[0]["TagSet"] = [{"Key": "Name", "Value": "office"}]
+    account.rows = moved("10.0.1.5", OUTSIDE, 100)
+    name_it()
+    assert "office (AWS created network interface for directory d-0aa," in sent(account)[1]
 
 
 def test_a_long_name_still_fits_a_subject(name_it, account):

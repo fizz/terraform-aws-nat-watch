@@ -83,7 +83,9 @@ def handler(event, context):
     }
     clients = who(rows, free_ranges(ec2)) if rows else []
     rate = sum(client["rate"] for client in clients)
-    if problem == NOTHING and not story["drill"] and rate < alarm["Threshold"] / 10:
+    if story["drill"]:
+        name, (subject, lines) = NOBODY, a_drill(ec2, story, clients, problem)
+    elif problem == NOTHING and rate < alarm["Threshold"] / 10:
         name, (subject, lines) = NOBODY, it_is_over(ec2, story, clients)
     elif not clients:
         if problem == NOTHING:
@@ -92,7 +94,7 @@ def handler(event, context):
     else:
         name, (subject, lines) = the_culprit(ec2, story, clients, rate)
 
-    subject = f"{'FIRE DRILL: ' if story['drill'] else ''}{subject}"[:SUBJECT_LIMIT]
+    subject = subject[:SUBJECT_LIMIT]
     message = "\n".join([*lines, "", event["Introduction"]])
     boto3.client("sns").publish(TopicArn=event["TopicArn"], Subject=subject, Message=message)
     come_back(event, name)
@@ -237,7 +239,7 @@ def the_culprit(ec2, story, clients, rate):
         subject = subject.replace(person["name"], person["name"][:30], 1)
 
     lines = [
-        f"What it is: {person['long']} moves {gb_text(worst['rate'])} GB an hour through {story['nat']}. "
+        f"What it is: {person['long']} moves {size_text(worst['rate'])} an hour through {story['nat']}. "
         f"That is {worst['rate'] / rate:.0%} of what the gateway carries, and {amount / worst['rate']:.0%} "
         f"of it is {place_name(kind, target)}.",
         f"Why it matters: a NAT gateway charges ${price:g} for every GB. This costs {cost}, or "
@@ -257,8 +259,8 @@ def the_culprit(ec2, story, clients, rate):
             other = describe(ec2, story["nat"], client["address"])
             (kind, target), _ = max(client["goes_to"].items(), key=lambda item: item[1])
             lines.append(
-                f"  {other['name']}: {gb_text(client['rate'])} GB an hour, "
-                f"${client['rate'] * price:,.2f}, {place_name(kind, target)}"
+                f"  {other['name']}: {size_text(client['rate'])} an hour, "
+                f"{money(client['rate'] * price)}, {place_name(kind, target)}"
             )
     return person["name"], (subject, [*lines, "", "This looks again later, and stops when the alarm does."])
 
@@ -325,10 +327,40 @@ def how_to_fix(story, person, service):
     return lines
 
 
+def a_drill(ec2, story, clients, problem):
+    """No price and no blame. A drill proves that a message gets through, and that a name can be found."""
+    lines = ["What it is: a fire drill. The alarm goes off whatever the traffic. Nothing is burning."]
+    if clients:
+        first = describe(ec2, story["nat"], clients[0]["address"])
+        subject = f"it works. The busiest one right now is {first['name']}"
+        lines.append(
+            "Why it matters: this message got through, and it found who uses "
+            f"{story['nat']} the most right now: "
+            f"{first['long']}, at {size_text(clients[0]['rate'])} an hour. "
+            "In a real one, this is who you would ask."
+        )
+    elif problem == NOTHING:
+        subject = f"it works. Nobody is using {story['nat']} right now"
+        lines.append(
+            "Why it matters: this message got through. Nothing used the gateway in the 15 minutes it was "
+            "recorded, so there was nobody to name."
+        )
+    else:
+        subject = "the alarm works, but nobody could be named"
+        lines.append(
+            f"Why it matters: a real one could not name anybody either. The recording failed: {problem}"
+        )
+    lines.append(
+        "What to do about it: set fire_drill = false and apply again. Until then the alarm stays on, so it "
+        "cannot tell you about a real one."
+    )
+    return f"FIRE DRILL: {subject}", lines
+
+
 def it_is_over(ec2, story, clients):
     cost = f"${story['gb'] * story['price']:,.2f}"
     lines = [
-        f"What it was: {gb_text(story['gb'])} GB went through {story['nat']} in {story['hours']} "
+        f"What it was: {size_text(story['gb'])} went through {story['nat']} in {story['hours']} "
         f"hour{'' if story['hours'] == 1 else 's'}, and it stopped before anybody could be caught at it.",
         f"Why it matters: it cost {cost}. That is all it costs, unless it comes back.",
         "What we are doing about it: watching. If it comes back while this alarm is on, the next message "
@@ -336,7 +368,7 @@ def it_is_over(ec2, story, clients):
     ]
     if clients:
         first = describe(ec2, story["nat"], clients[0]["address"])
-        lines.append(f"The biggest one left is {first['long']}, at {gb_text(clients[0]['rate'])} GB an hour.")
+        lines.append(f"The biggest one left is {first['long']}, at {size_text(clients[0]['rate'])} an hour.")
     return f"Over by itself: {story['nat']} burned {cost}, nothing to do", lines
 
 
@@ -344,7 +376,7 @@ def nobody_named(story, problem):
     rate = story["gb"] / story["hours"]
     cost = f"${rate * story['price']:,.2f} an hour"
     return f"{story['nat']} is burning {cost}, and nobody could be named", [
-        f"What it is: {gb_text(rate)} GB an hour goes through {story['nat']}.",
+        f"What it is: {size_text(rate)} an hour goes through {story['nat']}.",
         f"Why it matters: that costs {cost}, or ${rate * story['price'] * HOURS_PER_MONTH:,.0f} a month if "
         "nobody stops it.",
         f"What to do about it: look for whoever moves it by hand. The recording did not work: {problem}",
@@ -359,8 +391,15 @@ def place_name(kind, target):
     return f"AWS {target}" if kind == "aws" else f"{target}, outside AWS"
 
 
-def gb_text(gb):
-    return f"{gb:,.0f}" if gb >= 10 else f"{gb:,.2f}"
+def size_text(gb):
+    for unit in ("GB", "MB", "KB"):
+        if gb >= 1 or unit == "KB":
+            return f"{gb:,.0f} {unit}" if gb >= 10 else f"{gb:,.{2 if unit == 'GB' else 1}f} {unit}"
+        gb *= 1024
+
+
+def money(dollars):
+    return f"${dollars:,.2f}" if dollars >= 0.01 else "less than a cent"
 
 
 def describe(ec2, nat_id, address):
@@ -396,6 +435,8 @@ def describe(ec2, nat_id, address):
     else:
         name = tags.get("aws:ecs:serviceName") or tags.get("Name") or description or address
         details.insert(0, interface["NetworkInterfaceId"])
+        if description and description != name:
+            details.insert(0, description)
     owners = ("owner", "team", "contact", "project", "service", "application")
     subnet_id = interface["SubnetId"]
     return {

@@ -125,7 +125,7 @@ A new alarm that has never gone off is a guess. Set it off on purpose:
 fire_drill = true
 ```
 
-Apply, and every NAT gateway alarm goes off, marked `FIRE DRILL`. The investigation runs too, and checks again every half an hour, so you see a real message about real traffic and you won't forget to turn it off. When a message has reached somebody, set it back to `false` and apply again. The alarms go back to the real limits. Every plan warns you while the drill is on.
+Apply, and every NAT gateway alarm goes off, marked `FIRE DRILL`. The investigation runs too, and its message names whoever uses the gateway the most at that moment. It comes back every half an hour until you turn the drill off, because an alarm that is always on can't tell you about a real fire. When a message has reached somebody, set it back to `false` and apply again. The alarms go back to the real limits. Every plan warns you while the drill is on.
 
 A gateway with a wrong id stays silent in a drill, because it has no data. The drill does not tell you whether your limit is a good one.
 
