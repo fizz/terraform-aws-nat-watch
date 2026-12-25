@@ -143,7 +143,7 @@ def test_the_report_offers_to_delete_the_gateway(idle, report):
 def test_the_report_offers_to_add_the_endpoint_once_for_each_table(private_vpc, report):
     private_vpc.vpc_endpoints.clear()
     message = report()
-    button = "RouteTableIds=rtb-private Services=s3 OnlyIfEmpty=false"
+    button = "RouteTableIds=rtb-private,Services=s3,OnlyIfEmpty=false"  # the AWS CLI refuses spaces
     assert message.count(button) == 1
 
 

@@ -358,7 +358,7 @@ def how_to_fix(story, person, service):
         "Services": service,
         "OnlyIfEmpty": "false",
     }
-    command = " ".join(f"{key}={value}" for key, value in values.items())
+    command = ",".join(f"{key}={value}" for key, value in values.items())
     lines = [f"{todo} This runbook adds it. {drops}", ""]
     if story["partition"] == "aws":
         region = story["region"]

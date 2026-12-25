@@ -313,7 +313,8 @@ def test_the_message_says_what_why_and_what_to_press(name_it, account):
         < message.index("What to do about it:")
     )
     assert "aws ssm start-automation-execution --document-name nat-watch-add-endpoint" in message
-    assert "rtb-private" in message and "OnlyIfEmpty=false" in message
+    # The AWS CLI takes these with commas, and answers "Unknown options" to spaces.
+    assert f"--parameters VpcId={VPC},RouteTableIds=rtb-private,Services=s3,OnlyIfEmpty=false\n" in message
     link = (
         f"https://{REGION}.console.aws.amazon.com/systems-manager/automation/execute/nat-watch-add-endpoint"
     )

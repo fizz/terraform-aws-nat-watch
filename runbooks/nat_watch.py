@@ -1080,7 +1080,7 @@ def button_lines(item, region, press):
         ]
     lines += [
         f"    aws ssm start-automation-execution --document-name {document} --region {region} "
-        f"--parameters {' '.join(values)}",
+        f"--parameters {','.join(values)}",
         "",
     ]
     return lines
