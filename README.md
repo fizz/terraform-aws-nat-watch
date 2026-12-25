@@ -87,7 +87,7 @@ A new alarm that has never gone off is a guess. Set it off on purpose:
 fire_drill = true
 ```
 
-Apply, and every NAT gateway alarm goes off, marked `FIRE DRILL`. The snooze rings after 5 minutes. When both messages have reached somebody, set it back to `false` and apply again. The alarms go back to the real limits. Every plan warns you while the drill is on.
+Apply, and every NAT gateway alarm goes off, marked `FIRE DRILL`. The snooze then rings every 5 minutes, so you won't forget to turn it off. When a message has reached somebody, set it back to `false` and apply again. The alarms go back to the real limits. Every plan warns you while the drill is on.
 
 A gateway with a wrong id stays silent in a drill, because it has no data. The drill does not tell you whether your limit is a good one.
 
@@ -215,7 +215,7 @@ At us-east-1 list prices, about **$0.20 a month, plus $0.40 for each NAT gateway
 | DynamoDB, metric reads | cents |
 | Budgets, gateway endpoints | nothing |
 
-There is no Lambda function to look after. The checks are Systems Manager Automation runbooks that EventBridge starts. They run in AWS's network, so what they read and write never goes through your NAT gateway.
+The checks are Systems Manager Automation runbooks that EventBridge starts. They run in AWS's network, so what they read and write never goes through your NAT gateway.
 
 ## What it does not do
 

@@ -141,7 +141,7 @@ variable "snooze_hours" {
 }
 
 variable "fire_drill" {
-  description = "Set off every NAT gateway alarm on purpose, to see that the message reaches somebody. The snooze rings after 5 minutes. Set it back to false and apply again for the real limits."
+  description = "Set off every NAT gateway alarm on purpose, to see that the message reaches somebody. The snooze rings every 5 minutes. Set it back to false and apply again for the real limits."
   type        = bool
   default     = false
 }
