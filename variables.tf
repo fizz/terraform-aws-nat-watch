@@ -267,6 +267,7 @@ variable "ignore" {
         "nat-no-used-subnet",
         "tgw-appliance-mode",
         "tgw-attachment-missing-az",
+        "watched-nat-gone",
       ], item.rule)
     ])
     error_message = "ignore names a rule that does not exist. The rules are listed in the README."

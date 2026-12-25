@@ -1,6 +1,7 @@
 """The runbook handler, what it remembers, the ignore list, and the command line."""
 
 import json
+from datetime import timedelta
 
 import boto3
 import nat_watch
@@ -337,3 +338,76 @@ def test_by_hand_writes_nothing_to_aws(uncovered, cli):
     writes = [name for name, _ in uncovered.calls if not name.startswith(("Describe", "Get", "List"))]
     assert writes == []
     assert uncovered.called("GetItem") == []
+
+
+# ---- the end ------------------------------------------------------------------
+
+
+@pytest.fixture
+def day(monkeypatch):
+    """Move the clock to this many days from now."""
+    return lambda days: monkeypatch.setattr(nat_watch, "utc_now", lambda: NOW + timedelta(days=days))
+
+
+def test_a_watched_gateway_that_is_gone_is_reported(private_vpc, run):
+    report = run(watched_nat_gateways=["nat-0aaa", "nat-0gone"])
+    (found,) = [item for item in report.findings if item.rule == "watched-nat-gone"]
+    assert found.resource == "nat-0gone" and found.severity == "medium"
+    assert "can never go off" in found.message
+    assert "nat_gateways" in found.fix
+
+
+@pytest.mark.parametrize("state, gone", [("pending", 0), ("deleting", 1), ("deleted", 1), ("failed", 1)])
+def test_a_gateway_on_its_way_in_is_not_gone(private_vpc, run, state, gone):
+    private_vpc.nat_gateways[0]["State"] = state
+    report = run(watched_nat_gateways=["nat-0aaa"])
+    assert sum(item.rule == "watched-nat-gone" for item in report.findings) == gone
+
+
+def test_a_gateway_that_cannot_be_read_is_not_gone(private_vpc, run):
+    private_vpc.errors["DescribeNatGateways"] = client_error("DescribeNatGateways")
+    report = run(watched_nat_gateways=["nat-0aaa"])
+    assert not [item for item in report.findings if item.rule == "watched-nat-gone"]
+    assert any("watched-nat-gone" in entry.rules for entry in report.not_checked)
+
+
+def test_it_says_goodbye_once_after_two_weeks_of_nothing(aws, invoke, day):
+    invoke()
+    day(13)
+    invoke()
+    assert aws.published == []
+    day(14)
+    invoke()
+    (message,) = aws.published
+    assert message["Subject"] == "nat-watch us-east-1: nothing left to watch, you can remove it"
+    assert "for 14 days" in message["Message"]
+    assert "has nat-watch in its name" in message["Message"]
+    assert message["Message"].endswith("Its code is in github.com/example/infra.")
+    day(15)
+    invoke()
+    assert len(aws.published) == 1
+
+
+def test_a_weekend_without_a_gateway_is_not_the_end(aws, invoke, day):
+    """A parked environment has no NAT gateway until Monday."""
+    invoke()
+    day(3)
+    aws.subnet("subnet-public", "use1-az4")
+    aws.nat("nat-0new", "subnet-public", bytes_per_day=nat_day(GIB, GIB))
+    invoke(ignore=[{"rule": "nat-no-used-subnet", "resource": "*"}])
+    aws.nat_gateways.clear()
+    day(14)
+    invoke(ignore=[{"rule": "nat-no-used-subnet", "resource": "*"}])
+    assert not [message for message in aws.published if "nothing left" in message["Subject"]]
+
+
+def test_no_goodbye_when_something_could_not_be_read(aws, invoke, day):
+    invoke()
+    aws.errors["DescribeFileSystems"] = client_error("DescribeFileSystems")
+    day(14)
+    invoke()
+    assert not [message for message in aws.published if "nothing left" in message["Subject"]]
+    del aws.errors["DescribeFileSystems"]
+    day(15)
+    invoke()
+    assert "nothing left" in aws.published[-1]["Subject"]

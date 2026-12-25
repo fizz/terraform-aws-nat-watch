@@ -12,6 +12,7 @@ locals {
     lambda_allowed_az_ids = var.lambda_allowed_az_ids
     ignore                = var.ignore
     notify_min_severity   = var.notify_min_severity
+    watched_nat_gateways  = sort(distinct([for nat in var.nat_gateways : nat.id]))
   })
 
   metric_namespace = "NatWatch"
@@ -100,9 +101,10 @@ resource "aws_ssm_document" "checker" {
   })
 
   lifecycle {
+    # 64 KB for the whole runbook: the script, the settings, and under 3 KB around them.
     precondition {
-      condition     = length(local.config_json) < 10000
-      error_message = "The settings have to stay under 10,000 characters, because they share a 64 KB runbook with the script. Shorten ignore: resource \"*\" ignores a whole rule."
+      condition     = length(jsonencode(file("${path.module}/runbooks/nat_watch.py"))) + length(jsonencode(local.config_json)) + 3000 < 65536
+      error_message = "The settings are too long: they share a 64 KB runbook with the script. Shorten ignore: resource \"*\" ignores a whole rule."
     }
   }
 

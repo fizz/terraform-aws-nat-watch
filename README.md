@@ -20,6 +20,7 @@ AWS describes this in two posts, [part 1](https://aws.amazon.com/blogs/publicsec
 | `tgw-appliance-mode` | Appliance mode is off on the attachment of a VPC that has Gateway Load Balancer endpoints | high if the attachment's subnets route to one, else medium |
 | `gwlb-endpoint-other-az` | An attachment subnet routes to a Gateway Load Balancer endpoint in another zone | medium |
 | `gwlb-cross-zone` | A Gateway Load Balancer has cross-zone load balancing on | medium |
+| `watched-nat-gone` | A NAT gateway in `nat_gateways` does not exist, so its alarms say OK forever | medium |
 
 Each finding has the rule, a severity, the resource id, one or two plain sentences, a suggested fix, and a monthly cost when there is something to base one on.
 
@@ -143,7 +144,7 @@ fire_drill = true
 
 Apply, and every NAT gateway alarm goes off, marked `FIRE DRILL`. The investigation runs too, and its message names whoever uses the gateway the most at that moment. It comes back every half an hour until you turn the drill off, because an alarm that is always on can't tell you about a real fire. When a message has reached somebody, set it back to `false` and apply again. The alarms go back to the real limits. Every plan warns you while the drill is on.
 
-A gateway with a wrong id stays silent in a drill, because it has no data. The drill does not tell you whether your limit is a good one.
+A gateway with a wrong id stays silent in a drill, because it has no data. The daily check reports it as `watched-nat-gone`. The drill does not tell you whether your limit is a good one.
 
 ## The NAT alarm adds two metrics
 
@@ -205,6 +206,8 @@ To compare with the last run, the checker keeps one item in a small DynamoDB tab
 **Not checked is not clean.** If a call is denied, fails, or does not exist in your partition, the report says `Not checked:` with the reason. The findings that depend on it stay open. They are not reported as resolved. The `NotChecked` metric counts these.
 
 **A runbook that fails says so.** No report looks the same as good news, so a run that fails or times out sends its own message.
+
+**It knows when it is done.** After `idle_days` with no NAT gateway, Transit Gateway attachment, Gateway Load Balancer or EFS file system, it sends one last message: there is nothing left to watch, and this is how you remove it. It waits that long because a parked environment is empty too. It does not delete itself, because your next apply would bring it back.
 
 **Workloads that scale to zero.** A subnet with nothing in it looks unused. The checker remembers the worst severity of each open finding, so `missing-gateway-endpoint` on such a subnet is sent once, not every morning. Rules that look only at subnets in use (`nat-cross-az`, `nat-no-used-subnet`, `efs-missing-mount-target`, `tgw-attachment-missing-az`) do come and go with the workload. Set `notify_min_severity = "medium"` to drop the info ones, or use `ignore`.
 

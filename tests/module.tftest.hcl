@@ -526,6 +526,7 @@ run "settings_reach_the_checker" {
     lambda_allowed_az_ids = { vpc-0aaa = ["use1-az1"] }
     ignore                = [{ rule = "nat-cross-az", resource = "nat-0aaa" }]
     notify_min_severity   = "medium"
+    nat_gateways          = { one = { id = "nat-0aaa" }, two = { id = "nat-0bbb" }, again = { id = "nat-0aaa" } }
   }
 
   assert {
@@ -538,9 +539,36 @@ run "settings_reach_the_checker" {
       lambda_allowed_az_ids = { vpc-0aaa = ["use1-az1"] }
       ignore                = [{ rule = "nat-cross-az", resource = "nat-0aaa" }]
       notify_min_severity   = "medium"
+      watched_nat_gateways  = ["nat-0aaa", "nat-0bbb"]
     })
     error_message = "The settings in the runbook are the ones given."
   }
+}
+
+run "the_runbook_fits_with_forty_ignored_findings" {
+  variables {
+    ignore = [for number in range(40) : { rule = "missing-gateway-endpoint", resource = format("subnet-%017d", number) }]
+  }
+
+  assert {
+    condition     = length(aws_ssm_document.checker[0].content) < 65536
+    error_message = "Systems Manager refuses a runbook above 64 KB. It is ${length(aws_ssm_document.checker[0].content)}."
+  }
+
+  assert {
+    condition     = length(aws_ssm_document.checker[0].content) - length(jsonencode(file("runbooks/nat_watch.py"))) - length(jsonencode(output.config_json)) < 3000
+    error_message = "The guard counts on less than 3,000 characters around the script and the settings."
+  }
+}
+
+run "settings_that_do_not_fit_are_refused" {
+  command = plan
+
+  variables {
+    ignore = [for number in range(200) : { rule = "missing-gateway-endpoint", resource = format("subnet-%017d", number) }]
+  }
+
+  expect_failures = [aws_ssm_document.checker]
 }
 
 run "a_misspelled_rule_is_refused" {

@@ -47,6 +47,7 @@ class Config:
 
     ignore: tuple = ()  # {"rule": ..., "resource": ...}; resource "*" is every resource
     notify_min_severity: str = "info"
+    watched_nat_gateways: tuple = ()  # the ids that have an alarm
 
     @classmethod
     def from_dict(cls, values):
@@ -118,6 +119,8 @@ class Report:
     findings: list = field(default_factory=list)
     not_checked: list = field(default_factory=list)
     ignored: int = 0
+    # True when there is nothing here that any check looks at, None when that could not be read.
+    nothing_left: bool | None = False
 
     def count(self, severity):
         return sum(item.severity == severity for item in self.findings)
@@ -224,8 +227,13 @@ def load_subnets(account):
     return {item["SubnetId"]: item for item in account.pages("ec2", "describe_subnets", "Subnets")}
 
 
+def load_every_nat(account):
+    """In any state. AWS lists a deleted gateway for about an hour more."""
+    return account.pages("ec2", "describe_nat_gateways", "NatGateways")
+
+
 def load_nat_gateways(account):
-    found = account.pages("ec2", "describe_nat_gateways", "NatGateways")
+    found = account.get("every_nat")
     return {item["NatGatewayId"]: item for item in found if item.get("State") == "available"}
 
 
@@ -389,6 +397,7 @@ SOURCES = {
         "ec2:DescribeNetworkInterfaces",
         lambda account: account.pages("ec2", "describe_network_interfaces", "NetworkInterfaces"),
     ),
+    "every_nat": Source("NAT gateways", "ec2:DescribeNatGateways", load_every_nat),
     "nat_gateways": Source("NAT gateways", "ec2:DescribeNatGateways", load_nat_gateways),
     "nat_traffic": Source("NAT gateway traffic", "cloudwatch:GetMetricData", load_nat_traffic),
     "endpoints": Source("VPC endpoints", "ec2:DescribeVpcEndpoints", load_endpoints),
@@ -728,6 +737,25 @@ def nat_no_traffic(account):
             )
 
 
+@check("watched-nat-gone", needs=("every_nat",))
+def watched_nat_gone(account):
+    """An alarm on a deleted gateway has no data, and no data counts as OK."""
+    here = {
+        item["NatGatewayId"]
+        for item in account.get("every_nat")
+        if item.get("State") in ("available", "pending")
+    }
+    for nat_id in sorted(set(account.config.watched_nat_gateways) - here):
+        yield Finding(
+            "watched-nat-gone",
+            "medium",
+            nat_id,
+            f"There is no {nat_id} in this Region, but it has alarms. They say OK and can never go off.",
+            "If it was deleted, take it out of nat_gateways where this is defined, and apply. "
+            "If another one took its place, put that id there. If it was never here, the id is wrong.",
+        )
+
+
 @check("nat-no-used-subnet", needs=("nat_gateways", "routing", "usage"))
 def nat_no_used_subnet(account):
     for nat_id, gateway in account.get("nat_gateways").items():
@@ -904,6 +932,17 @@ def gwlb_cross_zone(account):
             )
 
 
+def nothing_left(account):
+    """Is there nothing here that any check looks at? None when that could not be read."""
+    names = ["every_nat", "attachments", "gateway_balancers", "mount_targets"]
+    if account.config.lambda_allowed_az_ids:
+        names.append("functions")
+    if any(account.failure(name) for name in names):
+        return None
+    gateways = [item for item in account.get("every_nat") if item.get("State") in ("available", "pending")]
+    return not gateways and not any(account.get(name) for name in names[1:])
+
+
 def run_checks(session, config=None, now=None):
     account = Account(session, config or Config(), now or utc_now())
     report = Report(account=account.id, region=account.region)
@@ -929,6 +968,7 @@ def run_checks(session, config=None, now=None):
                 NotChecked(rule, f"the check failed: {type(error).__name__}: {error}", (rule,))
             )
 
+    report.nothing_left = nothing_left(account)
     for name, why in account.reasons.items():
         report.not_checked.append(NotChecked(SOURCES[name].what, why, tuple(stopped.get(name, ()))))
     order = {severity: rank for rank, severity in enumerate(SEVERITIES)}
@@ -991,6 +1031,22 @@ def compare(previous, report, config):
     )
 
 
+def farewell(previous, report, config, now):
+    """What to remember about an empty account, and whether to say goodbye today.
+
+    It waits as long as a NAT gateway may be idle, because a parked environment
+    has nothing in it either, and comes back on Monday.
+    """
+    if report.nothing_left is False:
+        return {}, False
+    memory = {key: previous[key] for key in ("empty_since", "goodbye") if key in previous}
+    if report.nothing_left is None:
+        return memory, False
+    since = datetime.fromisoformat(memory.setdefault("empty_since", now.isoformat()))
+    due = not memory.get("goodbye") and now - since >= timedelta(days=config.idle_days)
+    return {**memory, "goodbye": True} if due else memory, due
+
+
 # ---------------------------------------------------------------------------
 # Output
 # ---------------------------------------------------------------------------
@@ -1049,6 +1105,23 @@ def message_text(name, report, change, introduction, press):
             break
         lines += block
     return "\n".join([*lines, "", introduction])
+
+
+def goodbye_text(name, report, config, introduction):
+    return "\n".join(
+        [
+            f"What it is: {name} has had nothing to watch in {report.region}, account {report.account}, for "
+            f"{config.idle_days} days. There is no NAT gateway, Transit Gateway attachment, Gateway Load "
+            "Balancer or EFS file system.",
+            "Why it matters: it still runs every day, for nothing, and one day somebody has to find out "
+            "what it was for.",
+            "What to do about it: delete it where it is defined, and apply. If that code is gone, everything "
+            f"it made has {name} in its name.",
+            "This is sent once. If there is a NAT gateway here again, it goes back to work by itself.",
+            "",
+            introduction,
+        ]
+    )
 
 
 def subject_text(name, report, change):
@@ -1132,7 +1205,15 @@ def handler(event, context):
     publish_metric(session, event["MetricNamespace"], name, report)
 
     item = dynamodb.get_item(TableName=table, Key={"Id": {"S": "last-run"}}, ConsistentRead=True).get("Item")
-    change = compare(json.loads(item["Data"]["S"]) if item else {}, report, config)
+    previous = json.loads(item["Data"]["S"]) if item else {}
+    change = compare(previous, report, config)
+    memory, leaving = farewell(previous, report, config, utc_now())
+    if leaving:
+        session.client("sns").publish(
+            TopicArn=event["TopicArn"],
+            Subject=f"{name} {report.region}: nothing left to watch, you can remove it",
+            Message=goodbye_text(name, report, config, event["Introduction"]),
+        )
     if change.new or change.resolved or change.not_checked:
         session.client("sns").publish(
             TopicArn=event["TopicArn"],
@@ -1141,7 +1222,7 @@ def handler(event, context):
         )
     # Saved after the message is out. If publishing fails, the next run sends it.
     dynamodb.put_item(
-        TableName=table, Item={"Id": {"S": "last-run"}, "Data": {"S": json.dumps(change.state)}}
+        TableName=table, Item={"Id": {"S": "last-run"}, "Data": {"S": json.dumps({**change.state, **memory})}}
     )
     return output(report)
 
