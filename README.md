@@ -86,6 +86,20 @@ Whoever gets an alert may never have heard of this module. `managed_in` is requi
 
 Change the times with `snooze_hours`. A ring costs $0.004, and a quiet alarm costs nothing extra.
 
+## What it handles by itself
+
+A new subnet with no free S3 or DynamoDB endpoint works perfectly, and pays a NAT gateway $0.045 a GB for traffic that costs nothing the other way. AWS tells of [one job that cost $550](https://aws.amazon.com/blogs/publicsector/part-1-best-practices-for-reducing-cross-az-and-nat-gateway-charges-in-amazon-vpc/) like that. So the module adds the endpoint, about 5 minutes after the subnet is made, and then tells you it did.
+
+It does this only where nothing can break:
+
+- Nothing at all is attached to any subnet on that route table. The change drops open connections, so there must be none. It looks again just before it acts.
+- The endpoint that is already there lets everything through. One with a policy of its own can refuse a bucket that works today, so that one is left to you.
+- The route has to show up before it says "handled".
+
+Everything else is reported. For those, run the `<name>-add-endpoint` runbook yourself, with `OnlyIfEmpty` set to `false`, at a moment when a dropped S3 connection does no harm.
+
+If the endpoint is in your Terraform, add the route table there too, or your next apply takes it out again. The message says so. To have everything reported and nothing changed, set `handle_new_subnets = false`.
+
 ## When it rings
 
 1. **Look for a missing free endpoint.** That is the usual cause: a new subnet or route table without its S3 gateway endpoint. The checker reports it by name. Add it, and that traffic is free.
@@ -271,6 +285,7 @@ One `terraform apply` can make dozens of network calls in a minute. Each one sta
 | `sns_topic_arn` | An existing topic, when `create_sns_topic` is false | `null` |
 | `topic_kms_key_arn` | The key of an encrypted existing topic | `null` |
 | `managed_in` | Where the code that installs this module lives, for whoever gets the alert | required |
+| `handle_new_subnets` | Add the free endpoint without asking where nothing runs yet | `true` |
 | `emails` | Addresses subscribed to the created topic | `[]` |
 | `nat_gateways` | NAT gateways to alarm on: `id`, `gb_per_hour`, `fire_gb_per_hour`, `availability_zones` | `{}` |
 | `nat_gb_per_hour` | The smoke limit in GB an hour; fire is ten times this | `10` |

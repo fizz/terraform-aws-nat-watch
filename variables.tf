@@ -179,6 +179,12 @@ variable "check_on_change" {
   default     = true
 }
 
+variable "handle_new_subnets" {
+  description = "Add the free gateway endpoint without asking, when nothing at all runs behind the route table that misses it. Everything else is reported. Set false to have it all reported."
+  type        = bool
+  default     = true
+}
+
 variable "services" {
   description = "Services that must have a gateway endpoint wherever a subnet's default route is a NAT gateway: s3, dynamodb, s3express."
   type        = list(string)

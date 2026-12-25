@@ -62,7 +62,7 @@ resource "aws_ssm_document" "checker" {
 
   content = jsonencode({
     schemaVersion = "0.3"
-    description   = "Reports VPC routes that cost money without breaking anything. Changes nothing it checks. ${local.introduction}"
+    description   = "Reports VPC routes that cost money without breaking anything. It only reads. ${local.introduction}"
     assumeRole    = "{{ AutomationAssumeRole }}"
     parameters = {
       AutomationAssumeRole = { type = "String", default = aws_iam_role.checker[0].arn }
@@ -89,6 +89,8 @@ resource "aws_ssm_document" "checker" {
             TopicArn        = local.topic_arn
             MetricNamespace = local.metric_namespace
             Introduction    = local.introduction
+            FixDocument     = var.handle_new_subnets ? aws_ssm_document.add_endpoint[0].name : ""
+            FixVersion      = var.handle_new_subnets ? aws_ssm_document.add_endpoint[0].latest_version : ""
             ConfigJson      = local.config_json
           }
         }
@@ -207,21 +209,21 @@ resource "aws_iam_role_policy" "checker" {
           Resource = var.topic_kms_key_arn
         },
       ],
-      local.watches_changes ? [
+      [for statement in [
         {
           # Scoped to the document this fails at runtime. PassRole is the real limit.
-          Sid      = "StartACheck"
+          Sid      = "StartACheckOrAFix"
           Effect   = "Allow"
           Action   = ["ssm:StartAutomationExecution"]
           Resource = "${local.automation_arn}:*"
         },
         {
-          Sid      = "AsItself"
+          Sid      = "AsItselfOrTheFix"
           Effect   = "Allow"
           Action   = ["iam:PassRole"]
-          Resource = aws_iam_role.checker[0].arn
+          Resource = concat([aws_iam_role.checker[0].arn], var.handle_new_subnets ? [aws_iam_role.add_endpoint[0].arn] : [])
         },
-      ] : [],
+      ] : statement if local.watches_changes || var.handle_new_subnets],
     )
   })
 }

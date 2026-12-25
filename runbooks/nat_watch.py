@@ -90,6 +90,8 @@ class Finding:
     fix: str
     scope: str = ""  # what tells two findings on one resource apart: a service, an AZ ID
     monthly_cost: float | None = None
+    # Set when the module can fix it with nobody watching: the VPC and the route table.
+    safe_fix: tuple = ()
 
     @property
     def key(self):
@@ -554,7 +556,49 @@ def missing_gateway_endpoint(account):
                     f"{subnet_id} would send {service} traffic through {nat_id}, because {table_id} "
                     f"has no {service} gateway endpoint. Nothing that would use it runs there now."
                 )
-            yield Finding("missing-gateway-endpoint", severity, subnet_id, message, fix, scope=service)
+            safe = not interface and fits_a_safe_fix(account, table, subnet, gateways)
+            yield Finding(
+                "missing-gateway-endpoint",
+                severity,
+                subnet_id,
+                message,
+                fix,
+                scope=service,
+                safe_fix=(vpc_id, table_id) if safe else (),
+            )
+
+
+def fits_a_safe_fix(account, table, subnet, gateways):
+    """True when adding the endpoint cannot break anything.
+
+    The change drops open connections, so nothing at all may be attached to any
+    subnet on this route table. And an endpoint with a policy of its own can
+    refuse requests that the NAT gateway lets through.
+    """
+    routing = account.get("routing")
+    neighbours = {
+        item["SubnetId"]
+        for item in account.get("subnets").values()
+        if (routing.table(item) or {}).get("RouteTableId") == table["RouteTableId"]
+    }
+    if any(item["SubnetId"] in neighbours for item in account.get("interfaces")):
+        return False
+    if any(account.config.ignores("missing-gateway-endpoint", item) for item in neighbours):
+        return False
+    return not gateways or lets_everything_through(gateways[0])
+
+
+def lets_everything_through(endpoint):
+    """True for the policy AWS writes when nobody gives one."""
+    statements = json.loads(endpoint.get("PolicyDocument") or "{}").get("Statement", [])
+    return bool(statements) and all(
+        item.get("Effect") == "Allow"
+        and item.get("Principal") in ("*", {"AWS": "*"})
+        and item.get("Action") == "*"
+        and item.get("Resource") == "*"
+        and not item.get("Condition")
+        for item in statements
+    )
 
 
 def private_dns_covers(endpoint, service):
@@ -1004,6 +1048,34 @@ def table_text(report):
 # ---------------------------------------------------------------------------
 
 
+def hand_over(session, report, event):
+    """Start the fix for what is safe to fix, and take it off this report.
+
+    The fix sends its own message. If it does not work, that run fails and says
+    so, and the next check finds the same thing and tries again.
+    """
+    if not event["FixDocument"]:
+        return
+    safe = [item for item in report.findings if item.safe_fix]
+    for vpc_id in sorted({item.safe_fix[0] for item in safe}):
+        items = [item for item in safe if item.safe_fix[0] == vpc_id]
+        try:
+            session.client("ssm").start_automation_execution(
+                DocumentName=event["FixDocument"],
+                DocumentVersion=event["FixVersion"],
+                Parameters={
+                    "VpcId": [vpc_id],
+                    "RouteTableIds": sorted({item.safe_fix[1] for item in items}),
+                    "Services": sorted({item.scope for item in items}),
+                    "OnlyIfEmpty": ["true"],
+                },
+            )
+        except (BotoCoreError, ClientError) as error:
+            print(f"the fix did not start, so it is reported instead: {error}")
+            continue
+        report.findings = [item for item in report.findings if item not in items]
+
+
 def handler(event, context):
     """Check everything. The event has the settings, never what changed."""
     name, table = event["Name"], event["StateTable"]
@@ -1013,6 +1085,7 @@ def handler(event, context):
     # Before reading anything: a change made from here on has to start another check.
     dynamodb.delete_item(TableName=table, Key={"Id": {"S": "turn"}})
     report = run_checks(session, config)
+    hand_over(session, report, event)
     publish_metric(session, event["MetricNamespace"], name, report)
 
     item = dynamodb.get_item(TableName=table, Key={"Id": {"S": "last-run"}}, ConsistentRead=True).get("Item")

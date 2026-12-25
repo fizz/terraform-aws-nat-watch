@@ -22,6 +22,8 @@ def invoke(aws, monkeypatch, session):
             "StateTable": "nat-watch",
             "TopicArn": TOPIC,
             "MetricNamespace": "NatWatch",
+            "FixDocument": "",
+            "FixVersion": "",
             "Introduction": "nat-watch wrote this. Its code is in github.com/example/infra.",
             "ConfigJson": json.dumps(settings),
         }

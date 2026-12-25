@@ -4,11 +4,14 @@
 #   main.tf       the topic everything reports to, and the NAT gateway alarms
 #   snooze.tf     rings again while an alarm stays on
 #   checker.tf    reads the network and reports what changed
+#   fix.tf        adds a missing gateway endpoint, by itself where nothing can break
 #   runbooks.tf   what starts those two, and what says so when one fails
 #   endpoints.tf  gateway endpoints, only where the caller asks for them
 #   budgets.tf    usage budgets, off by default
 #
-# It never changes a route, a NAT gateway, a load balancer or an attachment.
+# The one thing it changes by itself is a route table with nothing behind it, which
+# gets its free endpoint. handle_new_subnets = false turns that off. It never
+# changes a NAT gateway, a load balancer or an attachment.
 
 data "aws_partition" "current" {}
 

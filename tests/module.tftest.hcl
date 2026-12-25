@@ -138,15 +138,15 @@ run "the_role_can_change_only_its_own_things" {
 
   assert {
     condition = toset([
-      for statement in jsondecode(aws_iam_role_policy.checker[0].policy).Statement : statement.Resource
-      if statement.Resource != "*"
+      for resource in flatten([for statement in jsondecode(aws_iam_role_policy.checker[0].policy).Statement : statement.Resource]) : resource
+      if resource != "*"
       ]) == toset([
       "arn:aws:dynamodb:us-east-1:123456789012:table/nat-watch",
       "arn:aws:sns:us-east-1:123456789012:nat-watch",
       "arn:aws:ssm:us-east-1:123456789012:*",
       "arn:aws:iam::123456789012:role/nat-watch",
     ])
-    error_message = "The rest is its own table, topic and runbooks, and it can pass only its own role."
+    error_message = "The rest is its own table, topic and runbooks, and it can pass only its own role and the fix's."
   }
 }
 
@@ -188,7 +188,7 @@ run "a_burst_of_changes_becomes_one_check" {
   }
 
   assert {
-    condition     = toset(jsondecode(aws_cloudwatch_event_rule.runbook_failed[0].event_pattern).detail.Definition) == toset(["nat-watch", "nat-watch-changes"])
+    condition     = toset(jsondecode(aws_cloudwatch_event_rule.runbook_failed[0].event_pattern).detail.Definition) == toset(["nat-watch", "nat-watch-changes", "nat-watch-add-endpoint"])
     error_message = "Every runbook that fails says so."
   }
 }
@@ -206,8 +206,22 @@ run "events_can_be_turned_off" {
   }
 
   assert {
-    condition     = length(aws_cloudwatch_event_rule.daily) == 1 && !strcontains(aws_iam_role_policy.checker[0].policy, "ssm:")
-    error_message = "The daily check stays, and the role can no longer start a runbook."
+    condition     = length(aws_cloudwatch_event_rule.daily) == 1
+    error_message = "The daily check stays."
+  }
+}
+
+run "a_checker_that_only_reports_cannot_start_a_runbook" {
+  command = apply
+
+  variables {
+    check_on_change    = false
+    handle_new_subnets = false
+  }
+
+  assert {
+    condition     = !strcontains(aws_iam_role_policy.checker[0].policy, "ssm:") && !strcontains(aws_iam_role_policy.checker[0].policy, "iam:PassRole")
+    error_message = "With nothing to start, the role can start nothing."
   }
 }
 

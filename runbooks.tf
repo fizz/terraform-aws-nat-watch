@@ -10,7 +10,7 @@ locals {
   automation_arn = "arn:${local.partition}:ssm:${local.region}:${local.account_id}"
   has_runbooks   = var.create_checker || local.snoozes
   runbook_roles  = concat(aws_iam_role.checker[*].arn, aws_iam_role.snooze[*].arn)
-  runbook_names  = concat(aws_ssm_document.checker[*].name, aws_ssm_document.changes[*].name, aws_ssm_document.snooze[*].name)
+  runbook_names  = concat(aws_ssm_document.checker[*].name, aws_ssm_document.changes[*].name, aws_ssm_document.snooze[*].name, aws_ssm_document.add_endpoint[*].name)
 }
 
 resource "aws_iam_role" "start" {

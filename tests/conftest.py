@@ -25,6 +25,12 @@ VPC = "vpc-0aaa"
 # AZ names on purpose do not line up with AZ IDs: in this account us-east-1a is use1-az4.
 AZ_NAME = {"use1-az4": "us-east-1a", "use1-az6": "us-east-1b", "use1-az1": "us-east-1c"}
 
+# What AWS writes on an endpoint nobody gave a policy.
+OPEN_POLICY = {
+    "Version": "2008-10-17",
+    "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "*", "Resource": "*"}],
+}
+
 # operation -> (attribute on FakeAws, key in the response, request token, response token)
 LISTS = {
     "DescribeSubnets": ("subnets", "Subnets", "NextToken", "NextToken"),
@@ -70,6 +76,7 @@ class FakeAws:
         self.state = {}
         self.published = []
         self.metrics = []
+        self.started = []
 
     # ---- building blocks -------------------------------------------------
 
@@ -128,7 +135,7 @@ class FakeAws:
             }
         )
 
-    def gateway_endpoint(self, endpoint_id, service, tables, vpc=VPC, state="available"):
+    def gateway_endpoint(self, endpoint_id, service, tables, vpc=VPC, state="available", policy=None):
         self.vpc_endpoints.append(
             {
                 "VpcEndpointId": endpoint_id,
@@ -137,7 +144,16 @@ class FakeAws:
                 "ServiceName": f"com.amazonaws.{REGION}.{service}",
                 "State": state,
                 "RouteTableIds": list(tables),
+                "PolicyDocument": json.dumps(policy or OPEN_POLICY),
             }
+        )
+        for table in self.route_tables:
+            if table["RouteTableId"] in tables:
+                self.endpoint_route(table, endpoint_id)
+
+    def endpoint_route(self, table, endpoint_id):
+        table["Routes"].append(
+            {"DestinationPrefixListId": "pl-0aaa", "GatewayId": endpoint_id, "State": "active"}
         )
 
     def firewall_endpoint(self, endpoint_id, subnet_id, vpc=VPC):
@@ -199,6 +215,20 @@ class FakeAws:
         if operation == "Publish":
             self.published.append(params)
             return {"MessageId": "1"}
+        if operation == "StartAutomationExecution":
+            self.started.append(params)
+            return {"AutomationExecutionId": "1" * 36}
+        if operation == "CreateVpcEndpoint":
+            service = params["ServiceName"].rsplit(".", 1)[-1]
+            self.gateway_endpoint(f"vpce-new-{service}", service, params["RouteTableIds"], params["VpcId"])
+            return {"VpcEndpoint": self.vpc_endpoints[-1]}
+        if operation == "ModifyVpcEndpoint":
+            (endpoint,) = [i for i in self.vpc_endpoints if i["VpcEndpointId"] == params["VpcEndpointId"]]
+            endpoint["RouteTableIds"] += params["AddRouteTableIds"]
+            for table in self.route_tables:
+                if table["RouteTableId"] in params["AddRouteTableIds"]:
+                    self.endpoint_route(table, endpoint["VpcEndpointId"])
+            return {"Return": True}
         if operation == "PutMetricData":
             self.metrics.append(params)
             return {}
