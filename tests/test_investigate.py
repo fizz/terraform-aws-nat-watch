@@ -48,7 +48,7 @@ def account(aws, monkeypatch):
     aws.route_table("rtb-private", [nat_route("nat-0aaa")], ["subnet-one"])
     aws.interfaces = []
     aws.alarms = [alarm(ALARM), alarm("nat-watch-main-smoke", threshold=10.0)]
-    aws.gb = [400.0]
+    aws.gb = [400 / 12] * 12  # each five minutes, the newest first
     aws.flow_logs, aws.deleted, aws.rows, aws.queries = [], [], [], []
     aws.instances = []
     aws.prefix_lists = [
@@ -484,6 +484,26 @@ def test_a_recording_that_failed_does_not_read_as_over(name_it, account):
     assert "UnauthorizedOperation: no" in message
 
 
+def test_a_burst_that_just_began_has_its_real_price(name_it, account):
+    """CloudWatch counts by the clock. 25 minutes that cross an hour are not two hours."""
+    account.gb = [5.0, *[400 / 12] * 4, 0.0, 0.0, 0.0]
+    name_it(FlowLogId="none", Problem="UnauthorizedOperation: no")
+    subject, _ = sent(account)
+    assert subject == "nat-0aaa is burning $18.00 an hour, and nobody could be named"
+    ((_, params),) = [call for call in account.calls if call[0] == "GetMetricData"]
+    periods = {item["MetricStat"]["Period"] for item in params["MetricDataQueries"] if "MetricStat" in item}
+    assert periods == {300}
+    assert account.alarms[0]["Metrics"][1]["MetricStat"]["Period"] == 3600
+
+
+def test_so_far_counts_the_hours_that_passed(name_it, account):
+    account.alarms[0]["StateTransitionedTimestamp"] = NOW - timedelta(hours=4)
+    worker(account)
+    account.rows = moved("10.0.1.5", OUTSIDE, 400)
+    name_it()
+    assert "So far: $18.00 in 5 hours." in sent(account)[1]
+
+
 def test_a_recording_that_never_arrived_does_not_read_as_over(name_it, account):
     account.flow_logs = [
         {"FlowLogId": "fl-0new", "DeliverLogsStatus": "FAILED", "DeliverLogsErrorMessage": "Access error"}
@@ -533,7 +553,7 @@ def test_it_looks_again_later_and_remembers_who_it_was(name_it, account):
 
 
 def test_the_second_time_it_says_it_is_the_same_one(name_it, account):
-    account.gb = [400.0] * 5
+    account.gb = [400 / 12] * 60
     worker(account)
     account.rows = moved("10.0.1.5", OUTSIDE, 400)
     name_it(Last="batch-worker-7")

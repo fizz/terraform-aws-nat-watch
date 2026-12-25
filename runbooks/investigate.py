@@ -71,13 +71,14 @@ def handler(event, context):
     finally:
         stop(event)
 
-    gb, hours = burned(alarm)
+    gb, hours, rate_now = burned(alarm)
     story = {
         "event": event,
         "nat": nat_id,
         "price": float(event["PricePerGb"]),
         "gb": gb,
         "hours": hours,
+        "rate": rate_now,
         "drill": event["Drill"] == "true",
         "partition": alarm["AlarmArn"].split(":")[1],
         "region": ec2.meta.region_name,
@@ -168,18 +169,29 @@ def read_recording(event):
 
 
 def burned(alarm):
-    """GB and hours since the hour that set the alarm off, from the alarm's own metrics."""
+    """GB and hours since an hour before the alarm, and GB an hour right now.
+
+    The alarm counts by the hour on the clock, so 25 minutes can look like two hours.
+    """
+    start = alarm["StateTransitionedTimestamp"] - timedelta(hours=1)
+    queries = [
+        {**item, "MetricStat": {**item["MetricStat"], "Period": 300}} if "MetricStat" in item else item
+        for item in alarm["Metrics"]
+    ]
     pages = (
         boto3.client("cloudwatch")
         .get_paginator("get_metric_data")
         .paginate(
-            MetricDataQueries=alarm["Metrics"],
-            StartTime=alarm["StateTransitionedTimestamp"] - timedelta(hours=1),
+            MetricDataQueries=queries,
+            StartTime=start,
             EndTime=utc_now(),
+            ScanBy="TimestampDescending",
         )
     )
     values = [value for page in pages for result in page["MetricDataResults"] for value in result["Values"]]
-    return sum(values), max(1, len(values))
+    lately = values[1:4] or values  # the newest five minutes are not complete yet
+    rate = sum(lately) / len(lately) * 12 if lately else 0
+    return sum(values), max(1, round((utc_now() - start) / timedelta(hours=1))), rate
 
 
 def free_ranges(ec2):
@@ -411,7 +423,7 @@ def it_is_over(ec2, story, clients):
 
 
 def nobody_named(story, problem):
-    rate = story["gb"] / story["hours"]
+    rate = story["rate"]
     cost = f"${rate * story['price']:,.2f} an hour"
     return f"{story['nat']} is burning {cost}, and nobody could be named", [
         f"What it is: {size_text(rate)} an hour goes through {story['nat']}.",
