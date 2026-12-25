@@ -33,6 +33,7 @@ OPEN_POLICY = {
 
 # operation -> (attribute on FakeAws, key in the response, request token, response token)
 LISTS = {
+    "GetResources": ("tagged", "ResourceTagMappingList", "PaginationToken", "PaginationToken"),
     "DescribeSubnets": ("subnets", "Subnets", "NextToken", "NextToken"),
     "DescribeRouteTables": ("route_tables", "RouteTables", "NextToken", "NextToken"),
     "DescribeNatGateways": ("nat_gateways", "NatGateways", "NextToken", "NextToken"),
@@ -77,6 +78,7 @@ class FakeAws:
         self.published = []
         self.metrics = []
         self.started = []
+        self.tagged = []
 
     # ---- building blocks -------------------------------------------------
 

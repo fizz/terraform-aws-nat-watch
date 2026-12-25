@@ -32,7 +32,7 @@ Zones are compared by AZ ID (`use1-az4`), never by name (`us-east-1a`). AWS maps
 module "nat_watch" {
   source = "github.com/fizz/terraform-aws-nat-watch?ref=v1.0.0"
 
-  managed_in = "github.com/your-org/infra, folder network"
+  managed_in = "https://github.com/your-org/infra/tree/main/network"
 
   emails         = ["network@example.com", "finops@example.com"]
   fire_topic_arn = aws_sns_topic.pager.arn
@@ -207,7 +207,7 @@ To compare with the last run, the checker keeps one item in a small DynamoDB tab
 
 **A runbook that fails says so.** No report looks the same as good news, so a run that fails or times out sends its own message.
 
-**It knows when it is done.** After `idle_days` with no NAT gateway, Transit Gateway attachment, Gateway Load Balancer or EFS file system, it sends one last message: there is nothing left to watch, and this is how you remove it. It waits that long because a parked environment is empty too. It does not delete itself, because your next apply would bring it back.
+**It knows when it is done.** After `idle_days` with no NAT gateway, Transit Gateway attachment, Gateway Load Balancer or EFS file system, it sends one last message: there is nothing left to watch, here is the link to the code to delete, and here is the ARN of everything it made, in case that code is gone. Everything it makes has the tag `NatWatch`. It stays while it provides `gateway_endpoints`, because removing the module would remove them. It waits that long because a parked environment is empty too. It does not delete itself, because your next apply would bring it back.
 
 **Workloads that scale to zero.** A subnet with nothing in it looks unused. The checker remembers the worst severity of each open finding, so `missing-gateway-endpoint` on such a subnet is sent once, not every morning. Rules that look only at subnets in use (`nat-cross-az`, `nat-no-used-subnet`, `efs-missing-mount-target`, `tgw-attachment-missing-az`) do come and go with the workload. Set `notify_min_severity = "medium"` to drop the info ones, or use `ignore`.
 
@@ -331,7 +331,7 @@ One `terraform apply` can make dozens of network calls in a minute. Each one sta
 | `create_sns_topic` | Create the topic | `true` |
 | `sns_topic_arn` | An existing topic, when `create_sns_topic` is false | `null` |
 | `topic_kms_key_arn` | The key of an encrypted existing topic | `null` |
-| `managed_in` | Where the code that installs this module lives, for whoever gets the alert | required |
+| `managed_in` | Where the code that installs this module lives, best as a link to the folder, for whoever gets the alert | required |
 | `handle_new_subnets` | Add the free endpoint without asking where nothing runs yet | `true` |
 | `emails` | Addresses subscribed to the created topic | `[]` |
 | `nat_gateways` | NAT gateways to alarm on: `id`, `gb_per_hour`, `fire_gb_per_hour`, `availability_zones` | `{}` |

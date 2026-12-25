@@ -10,7 +10,7 @@ variable "name" {
 }
 
 variable "managed_in" {
-  description = "Where the code that installs this module lives, such as \"github.com/your-org/infra, folder network\". It goes into every message, alarm and runbook, for whoever gets paged after you have left."
+  description = "Where the code that installs this module lives, best as a link to the folder, such as \"https://github.com/your-org/infra/tree/main/network\". It goes into every message, alarm and runbook, for whoever gets paged after you have left."
   type        = string
 
   # It ends up inside JSON, an SSM document and an alarm description.

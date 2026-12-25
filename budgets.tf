@@ -16,7 +16,7 @@ module "usage_budgets" {
   cross_az_usage_types    = var.usage_budgets.cross_az_usage_types
   alert_percents          = var.usage_budgets.alert_percents
   sns_topic_arn           = local.topic_arn
-  tags                    = var.tags
+  tags                    = local.tags
 
   depends_on = [aws_sns_topic_policy.this]
 }

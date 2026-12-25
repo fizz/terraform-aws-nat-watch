@@ -21,5 +21,5 @@ resource "aws_vpc_endpoint" "gateway" {
   service_name      = "com.amazonaws.${local.region}.${each.value.service}"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = each.value.route_table_ids
-  tags              = merge(var.tags, { Name = "${var.name}-${each.key}" })
+  tags              = merge(local.tags, { Name = "${var.name}-${each.key}" })
 }

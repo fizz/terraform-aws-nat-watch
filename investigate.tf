@@ -33,7 +33,7 @@ resource "aws_cloudwatch_log_group" "recordings" {
 
   name              = "/${var.name}/recordings"
   retention_in_days = 1
-  tags              = var.tags
+  tags              = local.tags
 }
 
 resource "aws_ssm_document" "investigate" {
@@ -42,7 +42,7 @@ resource "aws_ssm_document" "investigate" {
   name            = "${var.name}-investigate"
   document_type   = "Automation"
   document_format = "JSON"
-  tags            = var.tags
+  tags            = local.tags
 
   content = jsonencode({
     schemaVersion = "0.3"
@@ -161,7 +161,7 @@ resource "aws_iam_role" "investigate" {
       Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
     }]
   })
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_iam_role_policy" "investigate" {
@@ -279,7 +279,7 @@ resource "aws_iam_role" "recorder" {
       Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
     }]
   })
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_iam_role_policy" "recorder" {
@@ -319,7 +319,7 @@ resource "aws_cloudwatch_event_rule" "investigate" {
       state     = { value = ["ALARM"] }
     }
   })
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_cloudwatch_event_target" "investigate" {

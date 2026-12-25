@@ -22,7 +22,7 @@ resource "aws_ssm_document" "remove_nat" {
   name            = "${var.name}-remove-nat"
   document_type   = "Automation"
   document_format = "JSON"
-  tags            = var.tags
+  tags            = local.tags
 
   content = jsonencode({
     schemaVersion = "0.3"
@@ -131,7 +131,7 @@ resource "aws_iam_role" "remove_nat" {
       Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
     }]
   })
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_iam_role_policy" "remove_nat" {

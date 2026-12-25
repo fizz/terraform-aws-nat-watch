@@ -372,16 +372,22 @@ def test_a_gateway_that_cannot_be_read_is_not_gone(private_vpc, run):
 
 
 def test_it_says_goodbye_once_after_two_weeks_of_nothing(aws, invoke, day):
+    code = "https://github.com/example/infra/tree/main/network"
+    aws.tagged = [{"ResourceARN": "arn:aws:ssm:us-east-1:123456789012:document/nat-watch"}]
     invoke()
     day(13)
     invoke()
     assert aws.published == []
     day(14)
-    invoke()
+    invoke(managed_in=code)
     (message,) = aws.published
     assert message["Subject"] == "nat-watch us-east-1: nothing left to watch, you can remove it"
     assert "for 14 days" in message["Message"]
-    assert "has nat-watch in its name" in message["Message"]
+    assert f"delete it here, and apply: {code}\n" in message["Message"]
+    assert "\n  arn:aws:ssm:us-east-1:123456789012:document/nat-watch\n" in message["Message"]
+    assert "start with nat-watch-" in message["Message"]
+    (search,) = [params for operation, params in aws.calls if operation == "GetResources"]
+    assert search["TagFilters"] == [{"Key": "NatWatch", "Values": ["nat-watch"]}]
     assert message["Message"].endswith("Its code is in github.com/example/infra.")
     day(15)
     invoke()
@@ -411,3 +417,26 @@ def test_no_goodbye_when_something_could_not_be_read(aws, invoke, day):
     day(15)
     invoke()
     assert "nothing left" in aws.published[-1]["Subject"]
+
+
+def test_it_says_goodbye_even_when_it_cannot_list_what_it_made(aws, invoke, day):
+    aws.errors["GetResources"] = client_error("GetResources", "AccessDeniedException")
+    invoke()
+    day(14)
+    invoke()
+    (message,) = aws.published
+    assert "has nat-watch in its name" in message["Message"]
+
+
+def test_no_goodbye_while_it_provides_an_endpoint(aws, invoke, day):
+    """Deleting the module would delete the endpoint, and a subnet with no NAT gateway may need it."""
+    invoke(makes_endpoints=True)
+    day(14)
+    invoke(makes_endpoints=True)
+    assert aws.published == []
+
+
+def test_a_gone_gateway_says_where_to_take_it_out(private_vpc, run):
+    report = run(watched_nat_gateways=["nat-0gone"], managed_in="https://github.com/example/infra")
+    (found,) = [item for item in report.findings if item.rule == "watched-nat-gone"]
+    assert "https://github.com/example/infra" in found.fix

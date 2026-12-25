@@ -48,6 +48,8 @@ class Config:
     ignore: tuple = ()  # {"rule": ..., "resource": ...}; resource "*" is every resource
     notify_min_severity: str = "info"
     watched_nat_gateways: tuple = ()  # the ids that have an alarm
+    managed_in: str = "the code that installed this"
+    makes_endpoints: bool = False  # deleting the module would delete them
 
     @classmethod
     def from_dict(cls, values):
@@ -751,8 +753,9 @@ def watched_nat_gone(account):
             "medium",
             nat_id,
             f"There is no {nat_id} in this Region, but it has alarms. They say OK and can never go off.",
-            "If it was deleted, take it out of nat_gateways where this is defined, and apply. "
-            "If another one took its place, put that id there. If it was never here, the id is wrong.",
+            "If it was deleted, take it out of nat_gateways and apply. If another one took its place, "
+            "put that id there. If it was never here, the id is wrong. "
+            f"The code: {account.config.managed_in}",
         )
 
 
@@ -934,6 +937,8 @@ def gwlb_cross_zone(account):
 
 def nothing_left(account):
     """Is there nothing here that any check looks at? None when that could not be read."""
+    if account.config.makes_endpoints:
+        return False
     names = ["every_nat", "attachments", "gateway_balancers", "mount_targets"]
     if account.config.lambda_allowed_az_ids:
         names.append("functions")
@@ -1107,7 +1112,25 @@ def message_text(name, report, change, introduction, press):
     return "\n".join([*lines, "", introduction])
 
 
-def goodbye_text(name, report, config, introduction):
+def what_it_made(session, name):
+    """Each ARN that has the module's tag. IAM roles cannot be found this way."""
+    try:
+        pages = session.client("resourcegroupstaggingapi").get_paginator("get_resources")
+        found = pages.paginate(TagFilters=[{"Key": "NatWatch", "Values": [name]}])
+        arns = sorted(item["ResourceARN"] for page in found for item in page["ResourceTagMappingList"])
+    except (BotoCoreError, ClientError) as error:
+        print(f"could not list what this made: {error}")
+        arns = []
+    if not arns:
+        return [f"If that code is gone, everything it made has {name} in its name."]
+    return [
+        "If that code is gone, this is what it made:",
+        *(f"  {arn}" for arn in arns),
+        f"Its IAM roles and budgets are not in that list. Their names start with {name}-.",
+    ]
+
+
+def goodbye_text(name, report, config, introduction, made):
     return "\n".join(
         [
             f"What it is: {name} has had nothing to watch in {report.region}, account {report.account}, for "
@@ -1115,8 +1138,8 @@ def goodbye_text(name, report, config, introduction):
             "Balancer or EFS file system.",
             "Why it matters: it still runs every day, for nothing, and one day somebody has to find out "
             "what it was for.",
-            "What to do about it: delete it where it is defined, and apply. If that code is gone, everything "
-            f"it made has {name} in its name.",
+            f"What to do about it: delete it here, and apply: {config.managed_in}",
+            *made,
             "This is sent once. If there is a NAT gateway here again, it goes back to work by itself.",
             "",
             introduction,
@@ -1212,7 +1235,7 @@ def handler(event, context):
         session.client("sns").publish(
             TopicArn=event["TopicArn"],
             Subject=f"{name} {report.region}: nothing left to watch, you can remove it",
-            Message=goodbye_text(name, report, config, event["Introduction"]),
+            Message=goodbye_text(name, report, config, event["Introduction"], what_it_made(session, name)),
         )
     if change.new or change.resolved or change.not_checked:
         session.client("sns").publish(

@@ -122,6 +122,7 @@ run "the_role_can_change_only_its_own_things" {
       "elasticfilesystem:DescribeMountTargets",
       "elasticloadbalancing:DescribeLoadBalancerAttributes",
       "elasticloadbalancing:DescribeLoadBalancers",
+      "tag:GetResources",
       "lambda:ListFunctions",
     ])
     error_message = "Everything granted on every resource is a read."
@@ -540,8 +541,30 @@ run "settings_reach_the_checker" {
       ignore                = [{ rule = "nat-cross-az", resource = "nat-0aaa" }]
       notify_min_severity   = "medium"
       watched_nat_gateways  = ["nat-0aaa", "nat-0bbb"]
+      managed_in            = "github.com/example/infra, folder network"
+      makes_endpoints       = false
     })
     error_message = "The settings in the runbook are the ones given."
+  }
+}
+
+run "everything_it_makes_can_be_found_by_one_tag" {
+  variables {
+    tags         = { Team = "infra" }
+    nat_gateways = { one = { id = "nat-0aaa" } }
+  }
+
+  assert {
+    condition = alltrue([
+      for tags in concat(
+        aws_sns_topic.this[*].tags, aws_dynamodb_table.state[*].tags, aws_cloudwatch_log_group.recordings[*].tags,
+        aws_ssm_document.checker[*].tags, aws_ssm_document.changes[*].tags, aws_ssm_document.investigate[*].tags,
+        aws_ssm_document.add_endpoint[*].tags, aws_ssm_document.remove_nat[*].tags,
+        aws_cloudwatch_event_rule.daily[*].tags, aws_cloudwatch_event_rule.changes[*].tags,
+        [for alarm in aws_cloudwatch_metric_alarm.nat : alarm.tags],
+      ) : tags["NatWatch"] == "nat-watch" && tags["Team"] == "infra"
+    ])
+    error_message = "The goodbye lists what to delete by the NatWatch tag, so everything needs it."
   }
 }
 

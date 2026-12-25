@@ -30,6 +30,9 @@ locals {
 
   fire_topic_arn = coalesce(var.fire_topic_arn, local.topic_arn)
 
+  # One tag finds everything this makes, for the day the code is gone.
+  tags = merge(var.tags, { NatWatch = var.name })
+
   # Whoever reads an alert did not install this, and whoever did may be gone.
   introduction = "This comes from ${var.name}, a cost alarm in AWS account ${local.account_id}, ${local.region}. The code that installed it is in ${var.managed_in}. Change its limits or turn it off there."
 }
@@ -60,7 +63,7 @@ resource "aws_sns_topic" "this" {
   count = var.create_sns_topic ? 1 : 0
 
   name = var.name
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_sns_topic_policy" "this" {
@@ -214,7 +217,7 @@ resource "aws_cloudwatch_metric_alarm" "nat" {
 
   alarm_actions = [each.value.level == "fire" ? local.fire_topic_arn : local.topic_arn]
   ok_actions    = [each.value.level == "fire" ? local.fire_topic_arn : local.topic_arn]
-  tags          = var.tags
+  tags          = local.tags
 
   # An alarm sends its event once. Whoever finds out the name has to be there first.
   depends_on = [aws_cloudwatch_event_target.investigate]

@@ -13,6 +13,8 @@ locals {
     ignore                = var.ignore
     notify_min_severity   = var.notify_min_severity
     watched_nat_gateways  = sort(distinct([for nat in var.nat_gateways : nat.id]))
+    managed_in            = var.managed_in
+    makes_endpoints       = length(var.gateway_endpoints) > 0
   })
 
   metric_namespace = "NatWatch"
@@ -59,7 +61,7 @@ resource "aws_ssm_document" "checker" {
   name            = var.name
   document_type   = "Automation"
   document_format = "JSON"
-  tags            = var.tags
+  tags            = local.tags
 
   content = jsonencode({
     schemaVersion = "0.3"
@@ -128,7 +130,7 @@ resource "aws_dynamodb_table" "state" {
     type = "S"
   }
 
-  tags = var.tags
+  tags = local.tags
 }
 
 # ---------------------------------------------------------------------------
@@ -151,7 +153,7 @@ resource "aws_iam_role" "checker" {
       Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
     }]
   })
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_iam_role_policy" "checker" {
@@ -179,6 +181,7 @@ resource "aws_iam_role_policy" "checker" {
               "elasticfilesystem:DescribeMountTargets",
               "elasticloadbalancing:DescribeLoadBalancerAttributes",
               "elasticloadbalancing:DescribeLoadBalancers",
+              "tag:GetResources", # to list what to delete when it says goodbye
             ],
             local.checks_functions ? ["lambda:ListFunctions"] : [],
           )
@@ -241,7 +244,7 @@ resource "aws_cloudwatch_event_rule" "daily" {
   name                = "${var.name}-daily"
   description         = "Runs the ${var.name} check on a schedule."
   schedule_expression = var.schedule_expression
-  tags                = var.tags
+  tags                = local.tags
 }
 
 resource "aws_cloudwatch_event_target" "daily" {
@@ -269,7 +272,7 @@ resource "aws_ssm_document" "changes" {
   name            = "${var.name}-changes"
   document_type   = "Automation"
   document_format = "JSON"
-  tags            = var.tags
+  tags            = local.tags
 
   content = jsonencode({
     schemaVersion = "0.3"
@@ -311,7 +314,7 @@ resource "aws_cloudwatch_event_rule" "changes" {
       errorCode = [{ exists = false }] # a refused call changed nothing
     }
   })
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_cloudwatch_event_target" "changes" {

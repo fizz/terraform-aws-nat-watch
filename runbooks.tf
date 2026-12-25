@@ -26,7 +26,7 @@ resource "aws_iam_role" "start" {
       Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
     }]
   })
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_iam_role_policy" "start" {
@@ -66,7 +66,7 @@ resource "aws_cloudwatch_event_rule" "runbook_failed" {
       Status     = ["Failed", "TimedOut"]
     }
   })
-  tags = var.tags
+  tags = local.tags
 }
 
 resource "aws_cloudwatch_event_target" "runbook_failed" {
