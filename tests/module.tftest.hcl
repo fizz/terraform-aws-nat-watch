@@ -630,6 +630,16 @@ run "a_tag_aws_would_refuse_fails_at_plan" {
   expect_failures = [var.tags]
 }
 
+run "the_reserved_tag_prefix_is_refused" {
+  command = plan
+
+  variables {
+    tags = { "aws:owner" = "me" }
+  }
+
+  expect_failures = [var.tags]
+}
+
 run "ordinary_tags_pass" {
   command = plan
 
