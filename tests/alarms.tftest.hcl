@@ -120,8 +120,8 @@ run "each_level_checks_again_in_its_own_time" {
   }
 
   assert {
-    condition     = strcontains(aws_cloudwatch_event_target.investigate["fire"].input_transformer[0].input_template, "\"Wait\": [\"PT60S\"]")
-    error_message = "The first look comes right after the alarm. A minute lets the fire alarm go off too."
+    condition     = strcontains(aws_cloudwatch_event_target.investigate["fire"].input_transformer[0].input_template, "\"Wait\": [\"PT120S\"]")
+    error_message = "CloudWatch checks each alarm once a minute, so fire can go off a minute after smoke. In a live test it was 51 seconds."
   }
 
   assert {

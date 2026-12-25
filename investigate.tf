@@ -4,7 +4,7 @@
 # An alarm knows how much, and nobody can act on that. So when one goes off:
 #
 #   EventBridge rule -> SSM Automation runbook
-#     1. Wait       a minute, so the fire alarm can go off too
+#     1. Wait       two minutes, so the fire alarm can go off too
 #     2. Look       still on? Then turn on a flow log (runbooks/record.py)
 #     3. Record     15 minutes
 #     4. NameIt     read it, delete it, send the name, the cost and what to do,
@@ -52,7 +52,7 @@ resource "aws_ssm_document" "investigate" {
       AutomationAssumeRole = { type = "String", default = aws_iam_role.investigate[0].arn }
       Alarm                = { type = "String", description = "The alarm that went off." }
       Since                = { type = "String", description = "When it went off." }
-      Wait                 = { type = "String", description = "How long to sleep first, such as PT60S." }
+      Wait                 = { type = "String", description = "How long to sleep first, such as PT120S." }
       Again                = { type = "String", description = "How long until the next check, such as PT14400S." }
       Last                 = { type = "String", default = "nobody", description = "Who it was the last time." }
       TopicArn             = { type = "String", description = "Where to send the name." }
@@ -329,7 +329,7 @@ resource "aws_cloudwatch_event_target" "investigate" {
   input_transformer {
     input_paths = { alarm = "$.detail.alarmName", since = "$.time" }
     input_template = join("", [
-      "{\"Alarm\": [<alarm>], \"Since\": [<since>], \"Wait\": [\"PT60S\"], ",
+      "{\"Alarm\": [<alarm>], \"Since\": [<since>], \"Wait\": [\"PT120S\"], ",
       "\"Again\": [\"PT${local.again_seconds[each.key]}S\"], ",
       "\"TopicArn\": [\"${local.investigate_topics[each.key]}\"], ",
       "\"DocumentVersion\": [\"${aws_ssm_document.investigate[0].latest_version}\"]}",
