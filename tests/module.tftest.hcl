@@ -67,7 +67,7 @@ run "defaults_deploy_the_checker_and_nothing_on_the_network" {
   }
 
   assert {
-    condition     = length(aws_budgets_budget.usage) == 0 && length(aws_cloudwatch_metric_alarm.nat) == 0
+    condition     = length(module.usage_budgets) == 0 && length(aws_cloudwatch_metric_alarm.nat) == 0
     error_message = "Budgets are off and there is no NAT gateway to alarm on until the caller names one."
   }
 
@@ -448,8 +448,9 @@ run "only_services_with_a_gateway_endpoint" {
 }
 
 # ---- budgets ------------------------------------------------------------------
+# The rest is in budgets.tftest.hcl.
 
-run "budget_usage_types_have_no_prefix_in_us_east_1" {
+run "usage_budgets_reach_the_topic" {
   command = apply
 
   variables {
@@ -462,65 +463,9 @@ run "budget_usage_types_have_no_prefix_in_us_east_1" {
   }
 
   assert {
-    condition     = one([for filter in aws_budgets_budget.usage["cross-az"].cost_filter : one(filter.values) if filter.name == "UsageType"]) == "DataTransfer-Regional-Bytes"
-    error_message = "The budget counts that usage type."
-  }
-
-  assert {
-    condition     = alltrue([for item in aws_budgets_budget.usage : item.budget_type == "USAGE" && item.limit_unit == "GB"])
-    error_message = "The budgets count GB, not dollars."
-  }
-
-  assert {
     condition     = strcontains(aws_sns_topic_policy.this[0].policy, "budgets.amazonaws.com")
     error_message = "AWS Budgets needs the topic's permission."
   }
-}
-
-run "budget_usage_types_get_the_region_prefix" {
-  command = plan
-
-  override_data {
-    target = data.aws_region.current
-    values = { region = "us-west-2" }
-  }
-
-  variables {
-    usage_budgets = { nat_gateway_gb = 500 }
-  }
-
-  assert {
-    condition     = output.budget_usage_types == { nat-gateway = tolist(["USW2-NatGateway-Bytes"]) }
-    error_message = "us-west-2 bills as USW2, and only the budget that was asked for exists."
-  }
-}
-
-run "budget_usage_types_can_be_given" {
-  command = plan
-
-  variables {
-    usage_budgets = { nat_gateway_gb = 500, nat_gateway_usage_types = ["USE2-NatGateway-Bytes"] }
-  }
-
-  assert {
-    condition     = output.budget_usage_types["nat-gateway"] == tolist(["USE2-NatGateway-Bytes"])
-    error_message = "What the caller gives is used unchanged."
-  }
-}
-
-run "budget_in_a_region_with_no_known_prefix" {
-  command = plan
-
-  override_data {
-    target = data.aws_region.current
-    values = { region = "xx-new-1" }
-  }
-
-  variables {
-    usage_budgets = { nat_gateway_gb = 500 }
-  }
-
-  expect_failures = [aws_budgets_budget.usage]
 }
 
 run "budgets_are_refused_in_govcloud" {
@@ -537,10 +482,10 @@ run "budgets_are_refused_in_govcloud" {
   }
 
   variables {
-    usage_budgets = { nat_gateway_gb = 500, nat_gateway_usage_types = ["UGW1-NatGateway-Bytes"] }
+    usage_budgets = { nat_gateway_gb = 500 }
   }
 
-  expect_failures = [aws_budgets_budget.usage]
+  expect_failures = [output.budget_usage_types]
 }
 
 # ---- partitions ---------------------------------------------------------------

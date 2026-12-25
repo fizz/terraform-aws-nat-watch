@@ -321,7 +321,8 @@ variable "gateway_endpoints" {
 
 variable "usage_budgets" {
   description = <<-EOT
-    Monthly limits in GB. A limit left out makes no budget. Not available in GovCloud.
+    Monthly limits in GB. A limit left out makes no budget. For GovCloud, use
+    modules/usage-budgets in the commercial account that gets the bill.
 
       nat_gateway_gb           GB processed by NAT gateways
       cross_az_gb              GB transferred between zones

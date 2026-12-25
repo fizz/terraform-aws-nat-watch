@@ -180,7 +180,7 @@ Common advice is one NAT gateway in each zone. For cost alone, that is often wro
 
 `nat-cross-az` does that sum with your `prices`. Below the break-even it says that one NAT gateway is the cheaper choice, at `info`. Above it, it says `medium`.
 
-The volume it uses is a ceiling. CloudWatch counts bytes for the whole NAT gateway, not for each subnet, so the finding says "up to". Measure one zone's share with VPC flow logs before you build anything.
+The volume it uses is a ceiling. CloudWatch counts bytes for the whole NAT gateway, not for each subnet, so the finding says "up to". Measure one zone's share with VPC flow logs before you build anything. [terraform-aws-vpc-flow-logs](https://github.com/fizz/terraform-aws-vpc-flow-logs) keeps them. This module doesn't need it: it makes its own short recording, and only during an alarm. It tells you who is burning it now, and the logs tell you who did last month.
 
 Cost is not the only reason to have two. If a zone must keep its internet access when another fails, it needs its own.
 
@@ -254,7 +254,22 @@ usage_budgets = {
 
 The module derives the usage type from the provider's Region: `USW2-NatGateway-Bytes` in us-west-2, plain `NatGateway-Bytes` in us-east-1. The codes come from [AWS Region billing codes](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-region-billing-codes.html). Compare the `budget_usage_types` output with Cost Explorer, and set `nat_gateway_usage_types` or `cross_az_usage_types` if yours differ.
 
-AWS Budgets does not exist in GovCloud. The module refuses `usage_budgets` there with an error at plan time. GovCloud usage is billed through a commercial account, so create the budget in that account.
+### GovCloud
+
+GovCloud has no AWS Budgets, and `usage_budgets` is refused there at plan time. But GovCloud usage is on the bill of a commercial account, under its own Region code. So put the budget there, with a provider for that account:
+
+```hcl
+module "govcloud_budgets" {
+  source    = "github.com/fizz/terraform-aws-nat-watch//modules/usage-budgets?ref=v1.0.0"
+  providers = { aws = aws.billing } # the commercial account that gets the bill
+
+  usage_region   = "us-gov-east-1"
+  nat_gateway_gb = 500
+  emails         = ["finops@example.com"]
+}
+```
+
+You need a sign-in for each side, and no role crosses from one partition to the other. AWS Budgets writes to `emails` directly, because it can't reach a topic in GovCloud. In an account that pays for several others, add `account_ids` with the commercial account paired with your GovCloud account. The GovCloud account id itself is not on the bill.
 
 ## What it costs to run
 

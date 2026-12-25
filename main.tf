@@ -8,7 +8,7 @@
 #   remove.tf       deletes a NAT gateway that nobody uses, when a person says so
 #   runbooks.tf     what starts those, and what says so when one fails
 #   endpoints.tf    gateway endpoints, only where the caller asks for them
-#   budgets.tf      usage budgets, off by default
+#   budgets.tf      usage budgets, off by default; modules/usage-budgets for GovCloud
 #
 # The one thing it changes by itself is a route table with nothing behind it, which
 # gets its free endpoint. handle_new_subnets = false turns that off. It never
@@ -85,7 +85,7 @@ resource "aws_sns_topic_policy" "this" {
         Principal = {
           Service = concat(
             ["cloudwatch.amazonaws.com"],
-            length(local.usage_budgets) > 0 ? ["budgets.amazonaws.com"] : [],
+            local.has_budgets ? ["budgets.amazonaws.com"] : [],
           )
         }
         Action    = ["sns:Publish"]

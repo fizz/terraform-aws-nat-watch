@@ -15,7 +15,12 @@ output "gateway_endpoint_ids" {
 
 output "budget_usage_types" {
   description = "The usage types each budget counts. Compare them with Cost Explorer after the first apply."
-  value       = { for name, item in local.usage_budgets : name => tolist(item.usage_types) }
+  value       = one(module.usage_budgets[*].usage_types)
+
+  precondition {
+    condition     = !local.has_budgets || local.partition == "aws"
+    error_message = "AWS Budgets does not exist in the ${local.partition} partition. Leave usage_budgets unset here, and use modules/usage-budgets with a provider for the commercial account that gets the bill."
+  }
 }
 
 output "runbook_names" {
