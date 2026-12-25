@@ -1,0 +1,11 @@
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+crash.log
+.build/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/

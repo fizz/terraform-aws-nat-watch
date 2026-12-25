@@ -1,0 +1,312 @@
+"""The Lambda handler, what it remembers, the ignore list, and the command line."""
+
+import json
+
+import boto3
+import nat_watch
+import pytest
+from conftest import GIB, NOW, client_error, nat_day
+
+TOPIC = "arn:aws:sns:us-east-1:123456789012:nat-watch"
+
+
+@pytest.fixture
+def invoke(aws, monkeypatch, tmp_path, session):
+    """Run the handler as Lambda would, with settings in the packaged config file."""
+    monkeypatch.setenv("NAME", "nat-watch")
+    monkeypatch.setenv("STATE_TABLE", "nat-watch")
+    monkeypatch.setenv("TOPIC_ARN", TOPIC)
+    monkeypatch.setenv("METRIC_NAMESPACE", "NatWatch")
+    monkeypatch.setattr(boto3, "Session", lambda **options: session)
+    monkeypatch.setattr(nat_watch, "utc_now", lambda: NOW)
+
+    def invoker(**settings):
+        config = tmp_path / "config.json"
+        config.write_text(json.dumps(settings))
+        monkeypatch.setattr(nat_watch, "CONFIG_FILE", config)
+        return nat_watch.lambda_handler({}, None)
+
+    return invoker
+
+
+@pytest.fixture
+def uncovered(private_vpc):
+    """private_vpc without its gateway endpoints."""
+    private_vpc.vpc_endpoints.clear()
+    return private_vpc
+
+
+def logged(capsys):
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+# ---- messages -----------------------------------------------------------------
+
+
+def test_the_first_run_reports_what_is_there(uncovered, invoke):
+    invoke(services=["s3"])
+    (message,) = uncovered.published
+    assert message["TopicArn"] == TOPIC
+    assert "3 new" in message["Subject"]
+    assert len(message["Subject"]) <= 100
+    assert "subnet-one sends its s3 traffic" in message["Message"]
+    assert "Fix: " in message["Message"]
+
+
+def test_the_same_findings_send_nothing_the_next_day(uncovered, invoke):
+    invoke(services=["s3"])
+    invoke(services=["s3"])
+    assert len(uncovered.published) == 1
+
+
+def test_a_changed_figure_is_not_a_changed_finding(uncovered, invoke):
+    invoke(services=["s3"])
+    uncovered.nat_bytes[("nat-0aaa", None)] = nat_day(2 * GIB, 2 * GIB)
+    invoke(services=["s3"])
+    assert len(uncovered.published) == 1
+
+
+def test_a_resolved_finding_is_sent(uncovered, invoke):
+    invoke(services=["s3"])
+    uncovered.gateway_endpoint("vpce-s3", "s3", ["rtb-private"])
+    invoke(services=["s3"])
+    message = uncovered.published[-1]
+    assert "2 resolved" in message["Subject"]
+    assert "missing-gateway-endpoint subnet-one s3" in message["Message"]
+    invoke(services=["s3"])
+    assert len(uncovered.published) == 2
+
+
+def test_a_clean_account_sends_nothing(private_vpc, invoke):
+    private_vpc.interfaces = [item for item in private_vpc.interfaces if item["SubnetId"] != "subnet-two"]
+    invoke()
+    assert private_vpc.published == []
+
+
+def test_a_finding_that_gets_worse_is_sent_again(private_vpc, invoke):
+    invoke()
+    private_vpc.nat_bytes[("nat-0aaa", None)] = nat_day(100 * GIB, 100 * GIB)
+    invoke()
+    assert len(private_vpc.published) == 2
+    assert "1 new" in private_vpc.published[-1]["Subject"]
+
+
+def test_a_finding_that_comes_and_goes_in_severity_is_sent_once(uncovered, invoke):
+    """Workloads that scale to zero every night must not send a message every morning."""
+    invoke(services=["s3"])
+    interfaces = list(uncovered.interfaces)
+    uncovered.interfaces = [item for item in interfaces if item["SubnetId"] != "subnet-one"]
+    invoke(services=["s3"])
+    uncovered.interfaces = interfaces
+    invoke(services=["s3"])
+    assert len(uncovered.published) == 1
+
+
+def test_minimum_severity_for_messages(private_vpc, invoke):
+    invoke(notify_min_severity="medium")
+    assert private_vpc.published == []
+    private_vpc.nat_bytes[("nat-0aaa", None)] = nat_day(100 * GIB, 100 * GIB)
+    invoke(notify_min_severity="medium")
+    assert len(private_vpc.published) == 1
+
+
+def test_a_check_that_stops_working_does_not_resolve_its_findings(uncovered, invoke):
+    invoke(services=["s3"])
+    uncovered.errors["DescribeVpcEndpoints"] = client_error("DescribeVpcEndpoints")
+    invoke(services=["s3"])
+    message = uncovered.published[-1]
+    assert "resolved" not in message["Subject"]
+    assert "1 not checked" in message["Subject"]
+    assert "Not checked: VPC endpoints (access denied to ec2:DescribeVpcEndpoints)" in message["Message"]
+
+    invoke(services=["s3"])
+    assert len(uncovered.published) == 2
+
+    uncovered.errors.clear()
+    invoke(services=["s3"])
+    assert len(uncovered.published) == 2
+
+
+def test_one_resource_that_cannot_be_judged_keeps_only_its_own_finding(uncovered, invoke):
+    invoke(services=["s3"])
+    uncovered.route_tables[1]["Associations"] = [
+        item for item in uncovered.route_tables[1]["Associations"] if item["SubnetId"] != "subnet-one"
+    ]
+    uncovered.gateway_endpoint("vpce-s3", "s3", ["rtb-private"])
+    invoke(services=["s3"])
+    message = uncovered.published[-1]["Message"]
+    assert "missing-gateway-endpoint subnet-two s3" in message
+    assert "missing-gateway-endpoint subnet-one s3" not in message
+
+
+def test_a_failed_publish_is_tried_again_on_the_next_run(uncovered, invoke):
+    uncovered.errors["Publish"] = client_error("Publish", "InternalError")
+    with pytest.raises(nat_watch.ClientError):
+        invoke(services=["s3"])
+    assert uncovered.state == {}
+    uncovered.errors.clear()
+    invoke(services=["s3"])
+    assert len(uncovered.published) == 1
+
+
+def test_a_long_message_stays_under_the_sns_limit(private_vpc, invoke):
+    private_vpc.vpc_endpoints.clear()
+    associations = private_vpc.route_tables[1]["Associations"]
+    for number in range(900):
+        private_vpc.subnet(f"subnet-{number:04}", "use1-az4")
+        private_vpc.interface(f"eni-{number:04}", f"subnet-{number:04}")
+        associations.append({"Main": False, "SubnetId": f"subnet-{number:04}"})
+    private_vpc.page_size = 100000
+    invoke()
+    (message,) = private_vpc.published
+    assert len(message["Message"].encode()) < 256 * 1024
+    assert "more in the log" in message["Message"]
+
+
+# ---- log and metric -----------------------------------------------------------
+
+
+def test_the_log_has_one_json_line_per_finding_and_a_summary(uncovered, invoke, capsys):
+    invoke(services=["s3"])
+    lines = logged(capsys)
+    findings = [line for line in lines if line["type"] == "finding"]
+    assert {(line["rule"], line["resource"], line["scope"]) for line in findings} == {
+        ("missing-gateway-endpoint", "subnet-one", "s3"),
+        ("missing-gateway-endpoint", "subnet-two", "s3"),
+        ("nat-cross-az", "nat-0aaa", "use1-az6"),
+    }
+    assert {"severity", "message", "fix", "monthly_cost"} <= set(findings[0])
+    assert lines[-1]["type"] == "summary"
+    assert lines[-1]["findings"] == {"high": 0, "medium": 2, "info": 1}
+    assert lines[-1]["not_checked"] == 0
+
+
+def test_the_metric_counts_findings_by_severity(uncovered, invoke):
+    uncovered.errors["DescribeFileSystems"] = client_error("DescribeFileSystems", "AccessDeniedException")
+    invoke(services=["s3"])
+    (call,) = uncovered.metrics
+    assert call["Namespace"] == "NatWatch"
+    values = {}
+    for item in call["MetricData"]:
+        dimensions = {pair["Name"]: pair["Value"] for pair in item["Dimensions"]}
+        assert dimensions["Name"] == "nat-watch"
+        values[item["MetricName"], dimensions.get("Severity")] = item["Value"]
+    assert values == {
+        ("Findings", "high"): 0,
+        ("Findings", "medium"): 2,
+        ("Findings", "info"): 1,
+        ("NotChecked", None): 1,
+    }
+
+
+# ---- ignore list --------------------------------------------------------------
+
+
+def test_an_ignored_finding_is_left_out(uncovered, invoke):
+    invoke(services=["s3"], ignore=[{"rule": "missing-gateway-endpoint", "resource": "subnet-one"}])
+    message = uncovered.published[0]["Message"]
+    assert "subnet-one sends" not in message
+    assert "subnet-two sends" in message
+
+
+def test_ignoring_an_open_finding_does_not_announce_it_as_resolved(uncovered, invoke):
+    invoke(services=["s3"])
+    invoke(services=["s3"], ignore=[{"rule": "missing-gateway-endpoint", "resource": "subnet-one"}])
+    assert len(uncovered.published) == 1
+
+
+def test_a_whole_rule_can_be_ignored(private_vpc, run):
+    report = run(ignore=[{"rule": "nat-cross-az", "resource": "*"}])
+    assert report.findings == []
+    assert report.ignored == 1
+
+
+def test_a_resource_that_cannot_be_judged_can_be_ignored(private_vpc, run):
+    private_vpc.subnet("subnet-odd", "use1-az1")
+    assert len(run().not_checked) == 1
+    report = run(ignore=[{"rule": "missing-gateway-endpoint", "resource": "subnet-odd"}])
+    assert report.not_checked == []
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"ignore": [{"rule": "nat-cros-az", "resource": "nat-0aaa"}]},
+        {"ignore": [{"rule": "nat-cross-az"}]},
+        {"notify_min_severity": "urgent"},
+        {"servces": ["s3"]},
+        {"idle_days": 0},
+        {"cross_az_gb_price": 0},
+    ],
+)
+def test_a_wrong_setting_is_refused(settings):
+    with pytest.raises(ValueError):
+        nat_watch.Config.from_dict(settings)
+
+
+# ---- command line -------------------------------------------------------------
+
+
+@pytest.fixture
+def cli(aws, monkeypatch, session):
+    monkeypatch.setattr(boto3, "Session", lambda **options: session)
+    monkeypatch.setattr(nat_watch, "utc_now", lambda: NOW)
+    return lambda *options: nat_watch.main(["--region", "us-east-1", *options])
+
+
+def test_exit_0_when_clean(private_vpc, cli, capsys):
+    private_vpc.interfaces = [item for item in private_vpc.interfaces if item["SubnetId"] != "subnet-two"]
+    assert cli() == 0
+    assert "No findings" in capsys.readouterr().out
+
+
+def test_exit_1_and_a_table_with_findings(uncovered, cli, capsys):
+    assert cli() == 1
+    out = capsys.readouterr().out
+    assert "SEVERITY" in out
+    assert "missing-gateway-endpoint" in out
+    assert "Fix: " in out
+
+
+def test_exit_2_when_something_was_not_checked(uncovered, cli, capsys):
+    uncovered.errors["DescribeFileSystems"] = client_error("DescribeFileSystems", "AccessDeniedException")
+    assert cli() == 2
+    out = capsys.readouterr().out
+    assert "Not checked: EFS file systems (access denied to elasticfilesystem:" in out
+
+
+def test_exit_2_when_the_credentials_do_not_work(aws, cli, capsys):
+    aws.errors["GetCallerIdentity"] = client_error("GetCallerIdentity", "ExpiredToken", "It has expired.")
+    assert cli() == 2
+    assert "ExpiredToken" in capsys.readouterr().err
+
+
+def test_json_output(uncovered, cli, capsys):
+    assert cli("--json") == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["region"] == "us-east-1"
+    assert len(data["findings"]) == 5
+    assert data["not_checked"] == []
+
+
+def test_config_file(uncovered, cli, capsys, tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"services": ["s3"], "ignore": [{"rule": "nat-cross-az", "resource": "*"}]}))
+    assert cli("--json", "--config", str(path)) == 1
+    assert len(json.loads(capsys.readouterr().out)["findings"]) == 2
+
+
+def test_a_bad_config_file_exits_2(aws, cli, capsys, tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"servces": []}')
+    assert cli("--config", str(path)) == 2
+    assert "servces" in capsys.readouterr().err
+
+
+def test_by_hand_writes_nothing_to_aws(uncovered, cli, monkeypatch):
+    monkeypatch.setenv("TOPIC_ARN", TOPIC)
+    monkeypatch.setenv("STATE_TABLE", "nat-watch")
+    cli()
+    writes = [name for name, _ in uncovered.calls if not name.startswith(("Describe", "Get", "List"))]
+    assert writes == []
+    assert uncovered.called("GetItem") == []

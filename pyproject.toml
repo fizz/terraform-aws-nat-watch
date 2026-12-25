@@ -1,0 +1,25 @@
+# Development only. The Lambda ships lambda/nat_watch.py and nothing else.
+[project]
+name = "nat-watch"
+version = "0.1.0"
+description = "Checker for the terraform-aws-nat-watch module"
+requires-python = ">=3.12"
+dependencies = ["boto3>=1.42"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.14"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["lambda"]
+addopts = "-ra"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
