@@ -79,6 +79,14 @@ At this rate: $3,888 a month
 
 Send the fire alarms somewhere louder with `fire_topic_arn`. Change the times with `snooze_hours`. A ring costs $0.004, and a quiet alarm costs nothing extra.
 
+## When it rings
+
+1. **Look for a missing free endpoint.** That is the usual cause: a new subnet or route table without its S3 gateway endpoint. The checker reports it by name. Add it, and that traffic is free.
+2. **If the endpoints are fine, find out who is downloading.** VPC flow logs show it. Stop it, cache it, or decide that it is worth the money.
+3. **If the traffic belongs there, raise the limit** for that gateway.
+
+A second NAT gateway is almost never the fix. See [the arithmetic](#when-a-second-nat-gateway-is-worth-it).
+
 ## Fire drill
 
 A new alarm that has never gone off is a guess. Set it off on purpose:
@@ -140,7 +148,7 @@ Transit Gateway interfaces count for the NAT rules, because a central egress VPC
 
 ## Messages
 
-You get a message when a finding is new, when it gets worse than it has been, and when it is resolved. You do not get the same list every day. The full list is in the output of each run, which Systems Manager keeps for 30 days. The counts are in the `Findings` metric in the `NatWatch` namespace, by `Severity`.
+You get a message when a finding is new, when it gets worse than it has been, and when it is resolved. You do not get the same list every day. The first run sends what it finds even when none of it needs a fix, and that tells you the email arrives. The full list is in the output of each run, which Systems Manager keeps for 30 days. The counts are in the `Findings` metric in the `NatWatch` namespace, by `Severity`.
 
 To compare with the last run, the checker keeps one item in a small DynamoDB table. An SSM parameter would be simpler, but it stops at 4 KB, which is about 50 findings.
 
