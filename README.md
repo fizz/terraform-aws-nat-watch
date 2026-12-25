@@ -1,6 +1,6 @@
 # terraform-aws-nat-watch
 
-Watches one AWS account and Region for VPC routes that work but cost money: S3 traffic through a NAT gateway, a NAT gateway in the wrong zone, a NAT gateway nobody uses. It adds the free endpoint to a new subnet, tells you who is behind a NAT gateway alarm, and reports the rest.
+Watches one AWS account and Region for VPC routes that work but cost money: S3 traffic through a NAT gateway, a NAT gateway in the wrong zone, a NAT gateway nobody uses. It adds the free endpoint to a new subnet, tells you who is behind a NAT gateway alarm, gives you the button that deletes an unused NAT gateway, and reports the rest.
 
 ## What it catches
 
@@ -107,9 +107,25 @@ It does this only where nothing can break:
 - The endpoint that is already there lets everything through. One with a policy of its own can refuse a bucket that works today, so that one is left to you.
 - The route has to show up before it says "handled".
 
-Everything else is reported. For those, run the `<name>-add-endpoint` runbook yourself, with `OnlyIfEmpty` set to `false`, at a moment when a dropped S3 connection does no harm.
+Everything else is reported, with a link that opens the `<name>-add-endpoint` runbook filled in. Press Execute at a moment when a dropped S3 connection does no harm.
 
 If the endpoint is in your Terraform, add the route table there too, or your next apply takes it out again. The message says so. To have everything reported and nothing changed, set `handle_new_subnets = false`.
+
+## A NAT gateway nobody uses
+
+It costs $32.40 for a 30-day month and does nothing for it. The report says so and gives you the button:
+
+```text
+[medium] nat-no-traffic nat-0123456789abcdef1 (about $32.40 a month)
+  CloudWatch shows no bytes through nat-0123456789abcdef1 in vpc-0abc for the last 14 days.
+  ...
+  This does it for you. It looks once more first, and stops if anything went through.
+    https://us-east-1.console.aws.amazon.com/systems-manager/automation/execute/nat-watch-remove-nat...
+```
+
+Only a person can start this one, because a released public address does not come back. The runbook asks CloudWatch again, up to that minute, and stops at the first byte. Then it deletes the gateway, waits until it's gone, releases its address, and sends you what it did and which route tables still point at it. To keep the address, set `ReleaseAddresses` to `false`.
+
+If the gateway is in your Terraform, delete it there. If no role in your account may be able to delete a NAT gateway, set `offer_nat_removal = false`.
 
 ## If the traffic belongs there
 
@@ -257,7 +273,7 @@ The checks are Systems Manager Automation runbooks that EventBridge starts. They
 
 ## What it does not do
 
-- **It changes one thing: it adds free gateway endpoints to route tables.** By itself only where [nothing can break](#what-it-handles-by-itself), and never with `handle_new_subnets = false`. It does not touch your other routes, NAT gateways, load balancers or attachments. During an alarm it turns on one flow log of its own for 15 minutes, and deletes it.
+- **By itself it changes one thing: it adds free gateway endpoints to route tables.** Only where [nothing can break](#what-it-handles-by-itself), and never with `handle_new_subnets = false`. It deletes a NAT gateway only when [a person starts that runbook](#a-nat-gateway-nobody-uses). It does not touch your other routes, load balancers or attachments. During an alarm it turns on one flow log of its own for 15 minutes, and deletes it.
 - **It sees traffic only while an alarm is on.** The daily check reads routes and CloudWatch totals. When an alarm names a Kubernetes node, the pod behind it is yours to find: pods usually leave the VPC with their node's address.
 - **One account, one Region.** Deploy a copy for each. Subnets shared from another account are left to the account that owns them.
 
@@ -307,6 +323,7 @@ One `terraform apply` can make dozens of network calls in a minute. Each one sta
 | `check_on_change` | Also run after a network change | `true` |
 | `services` | Services that must have a gateway endpoint | `["s3", "dynamodb"]` |
 | `idle_days` | Days without a byte before a NAT gateway is reported | `14` |
+| `offer_nat_removal` | Create the runbook that deletes an unused NAT gateway, for a person to start | `true` |
 | `prices` | `nat_gateway_hour`, `nat_gateway_gb`, `cross_az_gb`, in dollars | `0.045`, `0.045`, `0.01` |
 | `lambda_allowed_az_ids` | VPC id to the AZ IDs where its functions belong | `{}` |
 | `ignore` | Findings to leave out: `rule`, `resource` | `[]` |

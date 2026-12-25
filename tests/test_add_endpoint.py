@@ -44,6 +44,7 @@ def check(aws, monkeypatch, session):
                 "Introduction": INTRODUCTION,
                 "FixDocument": fix,
                 "FixVersion": "3" if fix else "",
+                "PressJson": "{}",
                 "ConfigJson": json.dumps(settings),
             },
             None,

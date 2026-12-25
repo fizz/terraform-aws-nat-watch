@@ -5,7 +5,8 @@
 #   investigate.tf  finds out who is behind an alarm, and checks again while it is on
 #   checker.tf      reads the network and reports what changed
 #   fix.tf          adds a missing gateway endpoint, by itself where nothing can break
-#   runbooks.tf     what starts those three, and what says so when one fails
+#   remove.tf       deletes a NAT gateway that nobody uses, when a person says so
+#   runbooks.tf     what starts those, and what says so when one fails
 #   endpoints.tf    gateway endpoints, only where the caller asks for them
 #   budgets.tf      usage budgets, off by default
 #

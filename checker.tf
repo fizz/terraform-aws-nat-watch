@@ -92,6 +92,7 @@ resource "aws_ssm_document" "checker" {
             FixDocument     = var.handle_new_subnets ? aws_ssm_document.add_endpoint[0].name : ""
             FixVersion      = var.handle_new_subnets ? aws_ssm_document.add_endpoint[0].latest_version : ""
             ConfigJson      = local.config_json
+            PressJson       = jsonencode(local.press)
           }
         }
       },

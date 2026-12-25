@@ -188,7 +188,7 @@ run "a_burst_of_changes_becomes_one_check" {
   }
 
   assert {
-    condition     = toset(jsondecode(aws_cloudwatch_event_rule.runbook_failed[0].event_pattern).detail.Definition) == toset(["nat-watch", "nat-watch-changes", "nat-watch-add-endpoint"])
+    condition     = toset(jsondecode(aws_cloudwatch_event_rule.runbook_failed[0].event_pattern).detail.Definition) == toset(["nat-watch", "nat-watch-changes", "nat-watch-add-endpoint", "nat-watch-remove-nat"])
     error_message = "Every runbook that fails says so."
   }
 }

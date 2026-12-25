@@ -92,6 +92,8 @@ class Finding:
     monthly_cost: float | None = None
     # Set when the module can fix it with nobody watching: the VPC and the route table.
     safe_fix: tuple = ()
+    # The runbook a person can start for it, its parameters, and what to know first.
+    press: tuple = ()
 
     @property
     def key(self):
@@ -565,6 +567,18 @@ def missing_gateway_endpoint(account):
                 fix,
                 scope=service,
                 safe_fix=(vpc_id, table_id) if safe else (),
+                press=()
+                if interface
+                else (
+                    "add-endpoint",
+                    (
+                        ("VpcId", vpc_id),
+                        ("RouteTableIds", table_id),
+                        ("Services", service),
+                        ("OnlyIfEmpty", "false"),
+                    ),
+                    f"Open connections to {service} drop once and have to retry, so pick the moment.",
+                ),
             )
 
 
@@ -705,6 +719,12 @@ def nat_no_traffic(account):
                 "Delete it if nothing is meant to use it, then release its Elastic IP address, "
                 "which is billed on its own.",
                 monthly_cost=hourly_cost(gateway, account),
+                press=(
+                    "remove-nat",
+                    (("NatGatewayId", nat_id),),
+                    "It looks once more first, and stops if anything went through. The public address it "
+                    "releases does not come back. If the gateway is in your Terraform, delete it there.",
+                ),
             )
 
 
@@ -986,6 +1006,25 @@ def finding_lines(item):
     return [f"[{item.severity}] {title}{cost}", f"  {item.message}", f"  Fix: {item.fix}", ""]
 
 
+def button_lines(item, region, press):
+    """What to press, for a finding that has a runbook."""
+    if not item.press or item.press[0] not in press:
+        return []
+    document, values = press[item.press[0]], [f"{key}={value}" for key, value in item.press[1]]
+    lines = [f"  This does it for you. {item.press[2]}"]
+    if not region.startswith(("us-gov-", "cn-")):  # their consoles are somewhere else
+        lines += [
+            f"    https://{region}.console.aws.amazon.com/systems-manager/automation/execute/{document}"
+            f"?region={region}#{'&'.join(values)}"
+        ]
+    lines += [
+        f"    aws ssm start-automation-execution --document-name {document} --region {region} "
+        f"--parameters {' '.join(values)}",
+        "",
+    ]
+    return lines
+
+
 def not_checked_line(entry):
     return f"Not checked: {entry.what} ({entry.why})"
 
@@ -993,9 +1032,13 @@ def not_checked_line(entry):
 MESSAGE_LIMIT = 200_000  # bytes. SNS refuses a message above 256 KB.
 
 
-def message_text(name, report, change, introduction):
+def message_text(name, report, change, introduction, press):
     blocks = [[f"{name} in {report.region}, account {report.account}", ""]]
-    blocks += [finding_lines(item) for item in change.new]
+    offered = set()  # two subnets on one route table need one endpoint
+    for item in change.new:
+        button = [] if item.press in offered else button_lines(item, report.region, press)
+        offered.add(item.press)
+        blocks.append([*finding_lines(item)[: -1 if button else None], *button])
     blocks += [[f"Resolved: {key.replace('|', ' ').strip()}"] for key in change.resolved]
     blocks += [[not_checked_line(entry)] for entry in change.not_checked]
     lines, size = [], 0
@@ -1094,7 +1137,7 @@ def handler(event, context):
         session.client("sns").publish(
             TopicArn=event["TopicArn"],
             Subject=subject_text(name, report, change),
-            Message=message_text(name, report, change, event["Introduction"]),
+            Message=message_text(name, report, change, event["Introduction"], json.loads(event["PressJson"])),
         )
     # Saved after the message is out. If publishing fails, the next run sends it.
     dynamodb.put_item(

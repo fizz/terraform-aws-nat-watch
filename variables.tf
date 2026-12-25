@@ -196,6 +196,12 @@ variable "services" {
   }
 }
 
+variable "offer_nat_removal" {
+  description = "Create the runbook that deletes a NAT gateway nobody uses, and put the button for it in the report. Only a person can start it. Set false if no role may be able to delete a NAT gateway."
+  type        = bool
+  default     = true
+}
+
 variable "idle_days" {
   description = "Report a NAT gateway that processed no bytes for this many days. Monthly volumes are estimated from the same days."
   type        = number

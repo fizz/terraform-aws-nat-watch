@@ -10,7 +10,7 @@ locals {
   automation_arn = "arn:${local.partition}:ssm:${local.region}:${local.account_id}"
   has_runbooks   = var.create_checker || local.investigates
   runbook_roles  = concat(aws_iam_role.checker[*].arn, aws_iam_role.investigate[*].arn)
-  runbook_names  = concat(aws_ssm_document.checker[*].name, aws_ssm_document.changes[*].name, aws_ssm_document.investigate[*].name, aws_ssm_document.add_endpoint[*].name)
+  runbook_names  = concat(aws_ssm_document.checker[*].name, aws_ssm_document.changes[*].name, aws_ssm_document.investigate[*].name, aws_ssm_document.add_endpoint[*].name, aws_ssm_document.remove_nat[*].name)
 }
 
 resource "aws_iam_role" "start" {

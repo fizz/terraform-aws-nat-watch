@@ -26,6 +26,7 @@ def invoke(aws, monkeypatch, session):
             "FixVersion": "",
             "Introduction": "nat-watch wrote this. Its code is in github.com/example/infra.",
             "ConfigJson": json.dumps(settings),
+            "PressJson": "{}",
         }
         return nat_watch.handler(event, None)
 
