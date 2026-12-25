@@ -1,4 +1,4 @@
-# Development only. The Lambda ships lambda/nat_watch.py and nothing else.
+# Development only. The runbooks ship the files in runbooks/ and nothing else.
 [project]
 name = "nat-watch"
 version = "0.1.0"
@@ -14,7 +14,7 @@ package = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["lambda"]
+pythonpath = ["runbooks"]
 addopts = "-ra"
 filterwarnings = ["error"]
 

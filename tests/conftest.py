@@ -194,6 +194,8 @@ class FakeAws:
         if operation == "PutItem":
             self.state = params["Item"]
             return {}
+        if operation == "DeleteItem":
+            return {}
         if operation == "Publish":
             self.published.append(params)
             return {"MessageId": "1"}

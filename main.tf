@@ -2,7 +2,9 @@
 # nothing alerts. This module watches for them:
 #
 #   main.tf       the topic everything reports to, and the NAT gateway alarms
-#   checker.tf    the Lambda that reads the network and reports what changed
+#   snooze.tf     rings again while an alarm stays on
+#   checker.tf    reads the network and reports what changed
+#   runbooks.tf   what starts those two, and what says so when one fails
 #   endpoints.tf  gateway endpoints, only where the caller asks for them
 #   budgets.tf    usage budgets, off by default
 #
@@ -19,6 +21,8 @@ locals {
   region     = data.aws_region.current.region
   account_id = data.aws_caller_identity.current.account_id
   topic_arn  = var.create_sns_topic ? aws_sns_topic.this[0].arn : var.sns_topic_arn
+
+  fire_topic_arn = coalesce(var.fire_topic_arn, local.topic_arn)
 }
 
 # ---------------------------------------------------------------------------
@@ -42,7 +46,7 @@ resource "aws_sns_topic_policy" "this" {
   arn = aws_sns_topic.this[0].arn
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = concat([
       {
         Sid       = "AccountOwns"
         Effect    = "Allow"
@@ -65,7 +69,16 @@ resource "aws_sns_topic_policy" "this" {
         Resource  = aws_sns_topic.this[0].arn
         Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
       },
-    ]
+      ], local.has_runbooks ? [
+      {
+        Sid       = "AFailedRunbookSaysSo"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = ["sns:Publish"]
+        Resource  = aws_sns_topic.this[0].arn
+        Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.runbook_failed[0].arn } }
+      },
+    ] : [])
   })
 }
 
@@ -111,19 +124,47 @@ locals {
     ]
   }
 
-  nat_thresholds = { for name, nat in var.nat_gateways : name => coalesce(nat.gb_per_hour, var.nat_gb_per_hour) }
+  nat_limits = {
+    for name, nat in var.nat_gateways : name => {
+      smoke = coalesce(nat.gb_per_hour, var.nat_gb_per_hour)
+      fire  = coalesce(nat.fire_gb_per_hour, 10 * coalesce(nat.gb_per_hour, var.nat_gb_per_hour))
+    }
+  }
+
+  nat_alarms = merge([
+    for name, nat in var.nat_gateways : {
+      for level in ["smoke", "fire"] : "${name}-${level}" => {
+        alarm_name = "${var.name}-${name}-${level}"
+        gateway    = name
+        level      = level
+        limit      = local.nat_limits[name][level]
+      }
+    }
+  ]...)
+}
+
+# A forgotten drill is worse than no alarm: everybody learns to ignore it.
+check "fire_drill_is_over" {
+  assert {
+    condition     = !var.fire_drill
+    error_message = "fire_drill is on, so every NAT gateway alarm goes off whatever the traffic. Set it to false and apply again to go back to the real limits."
+  }
 }
 
 resource "aws_cloudwatch_metric_alarm" "nat" {
-  for_each = var.nat_gateways
+  for_each = local.nat_alarms
 
-  alarm_name          = "${var.name}-${each.key}-gb-per-hour"
-  alarm_description   = "${each.value.id} processed more than ${local.nat_thresholds[each.key]} GB in an hour, upload and download together. Look for S3 or DynamoDB traffic that has no gateway endpoint, and for image pulls."
+  alarm_name          = each.value.alarm_name
+  alarm_description   = "${var.fire_drill ? "FIRE DRILL, nothing is wrong. " : ""}${var.nat_gateways[each.value.gateway].id} processed more than ${each.value.limit} GB in an hour, upload and download together. Look for S3 or DynamoDB traffic that has no gateway endpoint, and for image pulls."
   comparison_operator = "GreaterThanThreshold"
-  threshold           = local.nat_thresholds[each.key]
   evaluation_periods  = 1
 
-  # A deleted or parked gateway reports nothing. That must not page anyone.
+  # An idle gateway reports 0, so a drill needs a limit below 0. Everything else
+  # is real: the gateway, the metrics, the topic and whoever reads it.
+  threshold = var.fire_drill ? -1 : each.value.limit
+
+  # A deleted or parked gateway reports nothing. That must not page anyone. In a
+  # drill it means that a wrong gateway id stays silent, which is how you find it.
   treat_missing_data = "notBreaching"
 
   metric_query {
@@ -134,7 +175,7 @@ resource "aws_cloudwatch_metric_alarm" "nat" {
   }
 
   dynamic "metric_query" {
-    for_each = local.nat_metrics[each.key]
+    for_each = local.nat_metrics[each.value.gateway]
     content {
       id = "m${metric_query.key}"
 
@@ -148,7 +189,7 @@ resource "aws_cloudwatch_metric_alarm" "nat" {
     }
   }
 
-  alarm_actions = [local.topic_arn]
-  ok_actions    = [local.topic_arn]
+  alarm_actions = [each.value.level == "fire" ? local.fire_topic_arn : local.topic_arn]
+  ok_actions    = [each.value.level == "fire" ? local.fire_topic_arn : local.topic_arn]
   tags          = var.tags
 }

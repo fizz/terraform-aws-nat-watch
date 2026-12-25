@@ -26,28 +26,15 @@ mock_provider "aws" {
     }
   }
 
-  mock_resource "aws_sqs_queue" {
-    defaults = {
-      arn = "arn:aws:sqs:us-east-1:123456789012:nat-watch-changes.fifo"
-      url = "https://sqs.us-east-1.amazonaws.com/123456789012/nat-watch-changes.fifo"
-    }
-  }
-
   mock_resource "aws_dynamodb_table" {
     defaults = {
       arn = "arn:aws:dynamodb:us-east-1:123456789012:table/nat-watch"
     }
   }
 
-  mock_resource "aws_cloudwatch_log_group" {
+  mock_resource "aws_ssm_document" {
     defaults = {
-      arn = "arn:aws:logs:us-east-1:123456789012:log-group:/aws/lambda/nat-watch"
-    }
-  }
-
-  mock_resource "aws_lambda_function" {
-    defaults = {
-      arn = "arn:aws:lambda:us-east-1:123456789012:function:nat-watch"
+      latest_version = "7"
     }
   }
 
@@ -80,13 +67,18 @@ run "defaults_deploy_the_checker_and_nothing_on_the_network" {
   }
 
   assert {
-    condition     = aws_lambda_function.checker[0].runtime == "python3.14" && one(aws_lambda_function.checker[0].architectures) == "arm64"
-    error_message = "The checker runs on a current Python on arm64."
+    condition     = [for step in jsondecode(aws_ssm_document.checker[0].content).mainSteps : step.action] == ["aws:sleep", "aws:executeScript"]
+    error_message = "The checker is a runbook: sleep, then the script."
   }
 
   assert {
-    condition     = aws_lambda_function.checker[0].handler == "nat_watch.lambda_handler"
-    error_message = "The handler is in the one file."
+    condition     = length(aws_ssm_document.checker[0].content) < 60000
+    error_message = "A runbook holds 64 KB, and the settings need room in it."
+  }
+
+  assert {
+    condition     = endswith(aws_cloudwatch_event_target.daily[0].arn, ":automation-definition/nat-watch:7")
+    error_message = "The runbook is pinned to its version. $DEFAULT floats, like a :latest tag."
   }
 
   assert {
@@ -144,12 +136,12 @@ run "the_role_can_change_only_its_own_things" {
       for statement in jsondecode(aws_iam_role_policy.checker[0].policy).Statement : statement.Resource
       if statement.Resource != "*"
       ]) == toset([
-      "arn:aws:logs:us-east-1:123456789012:log-group:/aws/lambda/nat-watch:*",
       "arn:aws:dynamodb:us-east-1:123456789012:table/nat-watch",
       "arn:aws:sns:us-east-1:123456789012:nat-watch",
-      "arn:aws:sqs:us-east-1:123456789012:nat-watch-changes.fifo",
+      "arn:aws:ssm:us-east-1:123456789012:*",
+      "arn:aws:iam::123456789012:role/nat-watch",
     ])
-    error_message = "The rest is its own log group, table, topic and queue."
+    error_message = "The rest is its own table, topic and runbooks, and it can pass only its own role."
   }
 }
 
@@ -164,22 +156,20 @@ run "functions_are_readable_only_when_their_zones_are_checked" {
 
 # ---- triggers ---------------------------------------------------------------
 
-run "changes_go_through_a_queue_that_collapses_a_burst" {
+run "a_burst_of_changes_becomes_one_check" {
   command = apply
 
   assert {
-    condition     = aws_sqs_queue.changes[0].fifo_queue && aws_sqs_queue.changes[0].content_based_deduplication
-    error_message = "Identical messages in five minutes must become one."
+    condition     = strcontains(aws_ssm_document.changes[0].content, "ConditionExpression")
+    error_message = "The first change takes the turn, and the rest find it taken."
   }
 
   assert {
-    condition     = aws_sqs_queue.changes[0].delay_seconds > 300
-    error_message = "The check must run after the five-minute window, or it misses the changes the queue dropped."
-  }
-
-  assert {
-    condition     = aws_sqs_queue.changes[0].visibility_timeout_seconds >= aws_lambda_function.checker[0].timeout
-    error_message = "A message must stay hidden for as long as the function can run."
+    condition = (
+      one(jsondecode(aws_ssm_document.changes[0].content).mainSteps).inputs.InputPayload.DocumentName == "nat-watch" &&
+      one(jsondecode(aws_ssm_document.changes[0].content).mainSteps).inputs.InputPayload.DocumentVersion == "7"
+    )
+    error_message = "It starts the checker, pinned to its version."
   }
 
   assert {
@@ -193,8 +183,8 @@ run "changes_go_through_a_queue_that_collapses_a_burst" {
   }
 
   assert {
-    condition     = aws_cloudwatch_event_target.changes[0].input == jsonencode({ check = "all" })
-    error_message = "The message must be the same every time, or the queue cannot drop repeats."
+    condition     = toset(jsondecode(aws_cloudwatch_event_rule.runbook_failed[0].event_pattern).detail.Definition) == toset(["nat-watch", "nat-watch-changes"])
+    error_message = "Every runbook that fails says so."
   }
 }
 
@@ -206,13 +196,13 @@ run "events_can_be_turned_off" {
   }
 
   assert {
-    condition     = length(aws_sqs_queue.changes) == 0 && length(aws_cloudwatch_event_rule.changes) == 0
-    error_message = "Without events there is no queue."
+    condition     = length(aws_ssm_document.changes) == 0 && length(aws_cloudwatch_event_rule.changes) == 0
+    error_message = "Without events there is nothing to take turns for."
   }
 
   assert {
-    condition     = length(aws_cloudwatch_event_rule.daily) == 1 && !strcontains(aws_iam_role_policy.checker[0].policy, "sqs:")
-    error_message = "The daily check stays, and the role loses its queue access."
+    condition     = length(aws_cloudwatch_event_rule.daily) == 1 && !strcontains(aws_iam_role_policy.checker[0].policy, "ssm:")
+    error_message = "The daily check stays, and the role can no longer start a runbook."
   }
 }
 
@@ -224,13 +214,13 @@ run "checker_can_be_turned_off" {
   }
 
   assert {
-    condition     = length(aws_lambda_function.checker) == 0 && length(aws_iam_role.checker) == 0 && length(aws_dynamodb_table.state) == 0
+    condition     = length(aws_ssm_document.checker) == 0 && length(aws_iam_role.start) == 0 && length(aws_iam_role.checker) == 0 && length(aws_dynamodb_table.state) == 0
     error_message = "Alarms only: nothing of the checker is left."
   }
 
   assert {
-    condition     = output.function_name == null
-    error_message = "There is no function to name."
+    condition     = length(output.runbook_names) == 0
+    error_message = "There is no runbook to name."
   }
 }
 
@@ -247,25 +237,25 @@ run "alarm_adds_both_directions" {
 
   assert {
     condition = toset(flatten([
-      for query in aws_cloudwatch_metric_alarm.nat["main"].metric_query : [for metric in query.metric : metric.metric_name]
+      for query in aws_cloudwatch_metric_alarm.nat["main-smoke"].metric_query : [for metric in query.metric : metric.metric_name]
     ])) == toset(["BytesInFromSource", "BytesInFromDestination"])
     error_message = "The two metrics that add up to the bill. BytesOutToDestination alone misses downloads."
   }
 
   assert {
     condition = [
-      for query in aws_cloudwatch_metric_alarm.nat["main"].metric_query : query.expression if query.return_data == true
+      for query in aws_cloudwatch_metric_alarm.nat["main-smoke"].metric_query : query.expression if query.return_data == true
     ] == ["SUM(METRICS()) / 1073741824"]
     error_message = "The alarm watches the sum, in GB."
   }
 
   assert {
-    condition     = aws_cloudwatch_metric_alarm.nat["main"].threshold == 10
+    condition     = aws_cloudwatch_metric_alarm.nat["main-smoke"].threshold == 10
     error_message = "10 GB an hour is the default."
   }
 
   assert {
-    condition     = aws_cloudwatch_metric_alarm.nat["main"].treat_missing_data == "notBreaching"
+    condition     = aws_cloudwatch_metric_alarm.nat["main-smoke"].treat_missing_data == "notBreaching"
     error_message = "A NAT gateway with no data must not alarm."
   }
 }
@@ -282,7 +272,7 @@ run "one_gateway_can_have_its_own_threshold" {
   }
 
   assert {
-    condition     = aws_cloudwatch_metric_alarm.nat["main"].threshold == 50 && aws_cloudwatch_metric_alarm.nat["small"].threshold == 2
+    condition     = aws_cloudwatch_metric_alarm.nat["main-smoke"].threshold == 50 && aws_cloudwatch_metric_alarm.nat["small-smoke"].threshold == 2
     error_message = "The gateway's own threshold wins over the common one."
   }
 }
@@ -301,7 +291,7 @@ run "regional_gateway_needs_one_pair_of_metrics_per_zone" {
 
   assert {
     condition = toset(flatten([
-      for query in aws_cloudwatch_metric_alarm.nat["regional"].metric_query : [
+      for query in aws_cloudwatch_metric_alarm.nat["regional-smoke"].metric_query : [
         for metric in query.metric : "${metric.dimensions.AvailabilityZone}/${metric.metric_name}"
       ]
       ])) == toset([
@@ -344,12 +334,12 @@ run "a_given_topic_is_used_as_is" {
   }
 
   assert {
-    condition     = aws_lambda_function.checker[0].environment[0].variables.TOPIC_ARN == "arn:aws:sns:us-east-1:123456789012:existing"
+    condition     = jsondecode(aws_ssm_document.checker[0].content).mainSteps[1].inputs.InputPayload.TopicArn == "arn:aws:sns:us-east-1:123456789012:existing"
     error_message = "The checker publishes to the given topic."
   }
 
   assert {
-    condition     = one(aws_cloudwatch_metric_alarm.nat["main"].alarm_actions) == "arn:aws:sns:us-east-1:123456789012:existing"
+    condition     = one(aws_cloudwatch_metric_alarm.nat["main-smoke"].alarm_actions) == "arn:aws:sns:us-east-1:123456789012:existing"
     error_message = "So do the alarms."
   }
 }
@@ -585,7 +575,7 @@ run "settings_reach_the_checker" {
       ignore                = [{ rule = "nat-cross-az", resource = "nat-0aaa" }]
       notify_min_severity   = "medium"
     })
-    error_message = "The packaged settings are the ones given."
+    error_message = "The settings in the runbook are the ones given."
   }
 }
 
@@ -646,4 +636,14 @@ run "ordinary_tags_pass" {
   variables {
     tags = { Owner = "ops@example.com", "team:cost" = "a/b_c = 1 + 2 - 3. ünï", Empty = "" }
   }
+}
+
+run "settings_that_do_not_fit_the_runbook_are_refused" {
+  command = plan
+
+  variables {
+    ignore = [for number in range(300) : { rule = "nat-cross-az", resource = "nat-${number}" }]
+  }
+
+  expect_failures = [aws_ssm_document.checker]
 }

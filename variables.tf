@@ -80,13 +80,15 @@ variable "nat_gateways" {
     must be known at plan time; the id does not have to be.
 
       id                  the NAT gateway
-      gb_per_hour         its own threshold, instead of nat_gb_per_hour
+      gb_per_hour         its own smoke limit, instead of nat_gb_per_hour
+      fire_gb_per_hour    its own fire limit, instead of ten times the smoke limit
       availability_zones  for a regional NAT gateway only: the names of the zones
                           it works in, at most 5. Without them its alarm has no data.
   EOT
   type = map(object({
     id                 = string
     gb_per_hour        = optional(number)
+    fire_gb_per_hour   = optional(number)
     availability_zones = optional(list(string), [])
   }))
   default = {}
@@ -95,12 +97,53 @@ variable "nat_gateways" {
     condition     = alltrue([for nat in var.nat_gateways : length(nat.availability_zones) <= 5])
     error_message = "An alarm takes 10 metrics and each zone needs 2, so list at most 5 zones."
   }
+
+  validation {
+    condition = alltrue([
+      for nat in var.nat_gateways :
+      nat.fire_gb_per_hour == null ? true : nat.fire_gb_per_hour > coalesce(nat.gb_per_hour, var.nat_gb_per_hour)
+    ])
+    error_message = "The fire limit has to be above the smoke limit."
+  }
 }
 
 variable "nat_gb_per_hour" {
-  description = "Alarm when a NAT gateway processes more than this many GB in an hour, upload and download together. 10 GB an hour all month is about $324 at $0.045/GB."
+  description = "Smoke: alarm when a NAT gateway processes more than this many GB in an hour, upload and download together. 10 GB an hour all month is about $324 at $0.045/GB. Fire is a second alarm at ten times this."
   type        = number
   default     = 10
+}
+
+variable "fire_topic_arn" {
+  description = "A louder topic for the fire alarms, such as one that pages. Without it they go where the smoke alarms go."
+  type        = string
+  default     = null
+}
+
+variable "create_snooze" {
+  description = "Ring again while an alarm stays on, with what it has cost so far. CloudWatch itself sends one message and then nothing."
+  type        = bool
+  default     = true
+}
+
+variable "snooze_hours" {
+  description = "How long until an alarm that is still on rings again."
+  type = object({
+    smoke = optional(number, 24)
+    fire  = optional(number, 4)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for hours in values(var.snooze_hours) : hours > 0 && hours < 168])
+    error_message = "Above 0 and under 168: a runbook can sleep for 7 days at most. To ring once only, set create_snooze to false."
+  }
+}
+
+variable "fire_drill" {
+  description = "Set off every NAT gateway alarm on purpose, to see that the message reaches somebody. The snooze rings after 5 minutes. Set it back to false and apply again for the real limits."
+  type        = bool
+  default     = false
 }
 
 # ---------------------------------------------------------------------------
@@ -108,7 +151,7 @@ variable "nat_gb_per_hour" {
 # ---------------------------------------------------------------------------
 
 variable "create_checker" {
-  description = "Deploy the Lambda that reads the network and reports."
+  description = "Deploy the runbook that reads the network and reports."
   type        = bool
   default     = true
 }
@@ -120,7 +163,7 @@ variable "schedule_expression" {
 }
 
 variable "check_on_change" {
-  description = "Also run the checker about 6 minutes after a change to subnets, routes, endpoints or NAT gateways. Needs a CloudTrail trail that records management events in this Region."
+  description = "Also run the checker about 5 minutes after a change to subnets, routes, endpoints or NAT gateways. Needs a CloudTrail trail that records management events in this Region."
   type        = bool
   default     = true
 }
@@ -216,18 +259,6 @@ variable "notify_min_severity" {
     condition     = contains(["info", "medium", "high"], var.notify_min_severity)
     error_message = "notify_min_severity must be info, medium or high."
   }
-}
-
-variable "log_retention_days" {
-  description = "How long CloudWatch Logs keeps the checker's log."
-  type        = number
-  default     = 90
-}
-
-variable "lambda_runtime" {
-  description = "Python runtime for the checker, 3.12 or later. Change it if your Region does not have the default yet."
-  type        = string
-  default     = "python3.14"
 }
 
 # ---------------------------------------------------------------------------

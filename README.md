@@ -39,7 +39,7 @@ module "nat_watch" {
 }
 ```
 
-That creates the checker, an SNS topic, and one alarm for the NAT gateway. AWS sends each address a confirmation email, and the address receives nothing until someone confirms it. [examples/complete](examples/complete/main.tf) shows every part.
+That creates the checker, an SNS topic, and two alarms for the NAT gateway: smoke and fire. AWS sends each address a confirmation email, and the address receives nothing until someone confirms it. [examples/complete](examples/complete/main.tf) shows every part.
 
 **The change trigger needs CloudTrail.** API calls reach EventBridge only if a CloudTrail trail records management events in the Region. Without one, the daily check still runs. Set `check_on_change = false` if you have no trail.
 
@@ -48,7 +48,7 @@ That creates the checker, an SNS topic, and one alarm for the NAT gateway. AWS s
 The checker is one Python file that needs only boto3. It runs without the module, and by hand it writes nothing to AWS.
 
 ```console
-$ python lambda/nat_watch.py --region us-east-1
+$ python runbooks/nat_watch.py --region us-east-1
 SEVERITY  RULE                      RESOURCE                  SCOPE     $/MONTH
 medium    missing-gateway-endpoint  subnet-0123456789abcdef0  s3
 medium    nat-no-traffic            nat-0123456789abcdef1               $32.40
@@ -58,6 +58,38 @@ Not checked: EFS file systems (access denied to elasticfilesystem:DescribeFileSy
 ```
 
 `--json` prints JSON. `--config` takes a file with the settings in the module's `config_json` output. The exit status is 0 when nothing was found, 1 for findings, and 2 for an error or anything that was not checked. Use Python 3.12 or later and a current boto3.
+
+## Smoke, fire and the snooze
+
+CloudWatch sends one message when an alarm goes off. Then it says nothing for as long as the alarm stays on, however much money that is. So each NAT gateway gets two alarms, and both ring again until the traffic stops:
+
+| Alarm | Goes off above | Rings again |
+|---|---|---|
+| smoke | `nat_gb_per_hour`, 10 GB an hour | once a day |
+| fire | ten times that | every 4 hours |
+
+Each ring says what it has cost so far:
+
+```text
+STILL BURNING, $27.00 so far: nat-watch-main-fire
+
+So far: $27.00 for 600 GB in 5 hours
+At this rate: $3,888 a month
+```
+
+Send the fire alarms somewhere louder with `fire_topic_arn`. Change the times with `snooze_hours`. A ring costs $0.004, and a quiet alarm costs nothing extra.
+
+## Fire drill
+
+A new alarm that has never gone off is a guess. Set it off on purpose:
+
+```hcl
+fire_drill = true
+```
+
+Apply, and every NAT gateway alarm goes off, marked `FIRE DRILL`. The snooze rings after 5 minutes. When both messages have reached somebody, set it back to `false` and apply again. The alarms go back to the real limits. Every plan warns you while the drill is on.
+
+A gateway with a wrong id stays silent in a drill, because it has no data. The drill does not tell you whether your limit is a good one.
 
 ## The NAT alarm adds two metrics
 
@@ -73,7 +105,7 @@ The metrics next to the bill, measured in two accounts:
 | **Billed `NatGateway-Bytes`** | **29.0 GB** | **17.3 GB** |
 | Share that `BytesOutToDestination` saw | 27% | 40% |
 
-So the alarm uses metric math: `BytesInFromSource` plus `BytesInFromDestination`, over an hour, in GB. The default threshold is 10 GB an hour, which is about $324 if it lasts a month. A NAT gateway that reports no data does not alarm.
+So the alarm uses metric math: `BytesInFromSource` plus `BytesInFromDestination`, over an hour, in GB. The default smoke limit is 10 GB an hour, which is about $324 if it lasts a month. A NAT gateway that reports no data does not alarm.
 
 **A regional NAT gateway needs its zones.** It reports each metric under `NatGatewayId` and `AvailabilityZone` together. An alarm that names only the gateway has no data and never fires. List the zones, by name:
 
@@ -108,11 +140,13 @@ Transit Gateway interfaces count for the NAT rules, because a central egress VPC
 
 ## Messages
 
-You get a message when a finding is new, when it gets worse than it has been, and when it is resolved. You do not get the same list every day. The full list is always in the log, one JSON line for each finding, and in the `Findings` metric in the `NatWatch` namespace, by `Severity`.
+You get a message when a finding is new, when it gets worse than it has been, and when it is resolved. You do not get the same list every day. The full list is in the output of each run, which Systems Manager keeps for 30 days. The counts are in the `Findings` metric in the `NatWatch` namespace, by `Severity`.
 
 To compare with the last run, the checker keeps one item in a small DynamoDB table. An SSM parameter would be simpler, but it stops at 4 KB, which is about 50 findings.
 
 **Not checked is not clean.** If a call is denied, fails, or does not exist in your partition, the report says `Not checked:` with the reason. The findings that depend on it stay open. They are not reported as resolved. The `NotChecked` metric counts these.
+
+**A runbook that fails says so.** No report looks the same as good news, so a run that fails or times out sends its own message.
 
 **Workloads that scale to zero.** A subnet with nothing in it looks unused. The checker remembers the worst severity of each open finding, so `missing-gateway-endpoint` on such a subnet is sent once, not every morning. Rules that look only at subnets in use (`nat-cross-az`, `nat-no-used-subnet`, `efs-missing-mount-target`, `tgw-attachment-missing-az`) do come and go with the workload. Set `notify_min_severity = "medium"` to drop the info ones, or use `ignore`.
 
@@ -170,20 +204,22 @@ AWS Budgets does not exist in GovCloud. The module refuses `usage_budgets` there
 
 ## What it costs to run
 
-At us-east-1 list prices, about **$0.50 a month, plus $0.20 for each NAT gateway alarm**.
+At us-east-1 list prices, about **$0.20 a month, plus $0.40 for each NAT gateway**.
 
 | Part | A month |
 |---|---|
-| NAT gateway alarm | $0.10 for each metric: $0.20 zonal, $0.20 for each zone if regional |
-| Alarm on the checker's own errors | $0.10 |
+| Two alarms for a NAT gateway | $0.10 for each metric: $0.40 zonal, $0.40 for each zone if regional |
+| The daily check | $0.12: two runbook steps a day at $0.002 |
+| Checks after a change | $0.002 for each network call that EventBridge sees, and $0.004 for each check |
 | Four custom metrics | about $0.05 with one run a day, because they are prorated by the hour; at most $1.20 |
-| SQS polling by Lambda | inside the free million requests, or about $0.30 when that is used up |
-| Lambda, DynamoDB, metric reads, logs | cents |
+| DynamoDB, metric reads | cents |
 | Budgets, gateway endpoints | nothing |
+
+There is no Lambda function to look after. The checks are Systems Manager Automation runbooks that EventBridge starts. They run in AWS's network, so what they read and write never goes through your NAT gateway.
 
 ## What it does not do
 
-- **It does not change anything it checks.** No route, NAT gateway, load balancer or attachment. The Lambda's role can read the network and write to its own log, table, topic and metric namespace.
+- **It does not change anything it checks.** No route, NAT gateway, load balancer or attachment. The checker's role can read the network, write to its own table, topic and metric namespace, and start its own runbooks.
 - **It does not see traffic.** It reads routes and CloudWatch totals. It cannot say how much of a NAT gateway's volume is S3, or which pod sent it. Use VPC flow logs for that.
 - **One account, one Region.** Deploy a copy for each. Subnets shared from another account are left to the account that owns them.
 
@@ -208,7 +244,7 @@ AWS Compute Optimizer and Cost Optimization Hub also [recommend deleting unused 
 
 ## How a burst of changes becomes one check
 
-One `terraform apply` can make dozens of network calls in a minute. EventBridge sends each one to a FIFO queue as the same message. The queue drops repeats for 5 minutes and holds the message for 6, so one check runs, and it runs after every change whose message was dropped. A steady stream of changes gives at most one check every 5 minutes.
+One `terraform apply` can make dozens of network calls in a minute. Each one starts a small runbook that tries to take a turn, with a conditional write to the table. The first gets it, and starts a check that sleeps for 5 minutes. The rest find the turn taken and stop. The check gives the turn back before it reads anything, so a change made during the check starts another one.
 
 ## Inputs
 
@@ -220,8 +256,12 @@ One `terraform apply` can make dozens of network calls in a minute. EventBridge 
 | `sns_topic_arn` | An existing topic, when `create_sns_topic` is false | `null` |
 | `topic_kms_key_arn` | The key of an encrypted existing topic | `null` |
 | `emails` | Addresses subscribed to the created topic | `[]` |
-| `nat_gateways` | NAT gateways to alarm on: `id`, `gb_per_hour`, `availability_zones` | `{}` |
-| `nat_gb_per_hour` | Alarm threshold in GB an hour | `10` |
+| `nat_gateways` | NAT gateways to alarm on: `id`, `gb_per_hour`, `fire_gb_per_hour`, `availability_zones` | `{}` |
+| `nat_gb_per_hour` | The smoke limit in GB an hour; fire is ten times this | `10` |
+| `fire_topic_arn` | A louder topic for the fire alarms | `null` |
+| `create_snooze` | Ring again while an alarm stays on | `true` |
+| `snooze_hours` | Hours until the next ring: `smoke`, `fire` | `24`, `4` |
+| `fire_drill` | Set off every NAT gateway alarm on purpose | `false` |
 | `create_checker` | Deploy the checker | `true` |
 | `schedule_expression` | When it runs | `"cron(0 13 * * ? *)"` |
 | `check_on_change` | Also run after a network change | `true` |
@@ -231,12 +271,10 @@ One `terraform apply` can make dozens of network calls in a minute. EventBridge 
 | `lambda_allowed_az_ids` | VPC id to the AZ IDs where its functions belong | `{}` |
 | `ignore` | Findings to leave out: `rule`, `resource` | `[]` |
 | `notify_min_severity` | Lowest severity that sends a message | `"info"` |
-| `log_retention_days` | How long the log is kept | `90` |
-| `lambda_runtime` | Python runtime | `"python3.14"` |
 | `gateway_endpoints` | Gateway endpoints to create: `vpc_id`, `route_table_ids`, `services` | `{}` |
 | `usage_budgets` | Monthly GB limits | `{}` |
 
-An existing topic needs a policy that lets `cloudwatch.amazonaws.com` publish, and `budgets.amazonaws.com` if you use budgets. The module does not edit the policy of a topic it did not create.
+An existing topic needs a policy that lets `cloudwatch.amazonaws.com` and `events.amazonaws.com` publish, and `budgets.amazonaws.com` if you use budgets. The module does not edit the policy of a topic it did not create.
 
 ## Outputs
 
@@ -246,13 +284,12 @@ An existing topic needs a policy that lets `cloudwatch.amazonaws.com` publish, a
 | `nat_alarm_names` | The NAT gateway alarms |
 | `gateway_endpoint_ids` | The endpoints created |
 | `budget_usage_types` | The usage types each budget counts |
-| `function_name` | The checker Lambda |
-| `log_group_name` | Where every finding is logged |
+| `runbook_names` | The runbooks. Each run keeps its output for 30 days, every finding included |
 | `config_json` | The checker's settings, for `--config` |
 
 ## Requirements
 
-Terraform 1.9 or later, the AWS provider 6.21 or later, and the archive provider 2.4 or later. ARNs follow the partition, so it works in GovCloud, except for budgets.
+Terraform 1.9 or later and the AWS provider 6.21 or later. ARNs follow the partition, so it works in GovCloud, except for budgets.
 
 The tests use mocked providers and a fake AWS account. They need no credentials:
 

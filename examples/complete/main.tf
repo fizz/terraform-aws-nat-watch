@@ -22,8 +22,11 @@ module "nat_watch" {
 
   emails = ["network@example.com"]
 
-  # Alarms. The keys are yours; they name the alarms.
+  # Alarms. The keys are yours; they name the alarms. Smoke at 10 GB an hour,
+  # fire at 100, and each rings again while it stays on.
   nat_gb_per_hour = 10
+  snooze_hours    = { smoke = 24, fire = 2 }
+  fire_drill      = false # true sets them all off, to see that the message arrives
   nat_gateways = {
     zone-a = { id = "nat-0123456789abcdef0" }
     zone-b = { id = "nat-0123456789abcdef1", gb_per_hour = 40 } # nightly batch jobs
@@ -61,7 +64,7 @@ module "nat_watch" {
 }
 
 output "settings" {
-  description = "Save to a file and run: python lambda/nat_watch.py --region us-west-2 --config <file>"
+  description = "Save to a file and run: python runbooks/nat_watch.py --region us-west-2 --config <file>"
   value       = module.nat_watch.config_json
 }
 

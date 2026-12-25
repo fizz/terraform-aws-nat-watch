@@ -4,7 +4,7 @@ output "sns_topic_arn" {
 }
 
 output "nat_alarm_names" {
-  description = "The NAT gateway alarms, by the name you gave each gateway."
+  description = "The NAT gateway alarms, by <name>-smoke and <name>-fire."
   value       = { for name, alarm in aws_cloudwatch_metric_alarm.nat : name => alarm.alarm_name }
 }
 
@@ -18,14 +18,9 @@ output "budget_usage_types" {
   value       = { for name, item in local.usage_budgets : name => tolist(item.usage_types) }
 }
 
-output "function_name" {
-  description = "The checker Lambda, or null when create_checker is false."
-  value       = one(aws_lambda_function.checker[*].function_name)
-}
-
-output "log_group_name" {
-  description = "Where the checker logs every finding as JSON, or null when create_checker is false."
-  value       = one(aws_cloudwatch_log_group.checker[*].name)
+output "runbook_names" {
+  description = "The SSM Automation runbooks. Each run keeps its output for 30 days, every finding included."
+  value       = local.runbook_names
 }
 
 output "config_json" {

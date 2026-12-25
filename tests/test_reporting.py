@@ -1,4 +1,4 @@
-"""The Lambda handler, what it remembers, the ignore list, and the command line."""
+"""The runbook handler, what it remembers, the ignore list, and the command line."""
 
 import json
 
@@ -11,20 +11,20 @@ TOPIC = "arn:aws:sns:us-east-1:123456789012:nat-watch"
 
 
 @pytest.fixture
-def invoke(aws, monkeypatch, tmp_path, session):
-    """Run the handler as Lambda would, with settings in the packaged config file."""
-    monkeypatch.setenv("NAME", "nat-watch")
-    monkeypatch.setenv("STATE_TABLE", "nat-watch")
-    monkeypatch.setenv("TOPIC_ARN", TOPIC)
-    monkeypatch.setenv("METRIC_NAMESPACE", "NatWatch")
+def invoke(aws, monkeypatch, session):
+    """Run the handler as aws:executeScript would, with the settings in its input."""
     monkeypatch.setattr(boto3, "Session", lambda **options: session)
     monkeypatch.setattr(nat_watch, "utc_now", lambda: NOW)
 
     def invoker(**settings):
-        config = tmp_path / "config.json"
-        config.write_text(json.dumps(settings))
-        monkeypatch.setattr(nat_watch, "CONFIG_FILE", config)
-        return nat_watch.lambda_handler({}, None)
+        event = {
+            "Name": "nat-watch",
+            "StateTable": "nat-watch",
+            "TopicArn": TOPIC,
+            "MetricNamespace": "NatWatch",
+            "ConfigJson": json.dumps(settings),
+        }
+        return nat_watch.handler(event, None)
 
     return invoker
 
@@ -34,10 +34,6 @@ def uncovered(private_vpc):
     """private_vpc without its gateway endpoints."""
     private_vpc.vpc_endpoints.clear()
     return private_vpc
-
-
-def logged(capsys):
-    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
 
 
 # ---- messages -----------------------------------------------------------------
@@ -160,25 +156,47 @@ def test_a_long_message_stays_under_the_sns_limit(private_vpc, invoke):
     invoke()
     (message,) = private_vpc.published
     assert len(message["Message"].encode()) < 256 * 1024
-    assert "more in the log" in message["Message"]
+    assert "more in the output of this run" in message["Message"]
 
 
-# ---- log and metric -----------------------------------------------------------
+def test_the_output_stays_under_the_runbook_limit(private_vpc, invoke):
+    """aws:executeScript refuses more than 100 KB."""
+    private_vpc.vpc_endpoints.clear()
+    associations = private_vpc.route_tables[1]["Associations"]
+    for number in range(900):
+        private_vpc.subnet(f"subnet-{number:04}", "use1-az4")
+        private_vpc.interface(f"eni-{number:04}", f"subnet-{number:04}")
+        associations.append({"Main": False, "SubnetId": f"subnet-{number:04}"})
+    private_vpc.page_size = 100000
+    output = invoke()
+    assert len(json.dumps(output).encode()) < 100_000
+    assert output["left_out"] > 0
+    json.loads(output["findings_json"])
 
 
-def test_the_log_has_one_json_line_per_finding_and_a_summary(uncovered, invoke, capsys):
+def test_a_check_gives_the_turn_back_before_it_reads(uncovered, invoke):
+    """A change made during the check has to start another one."""
     invoke(services=["s3"])
-    lines = logged(capsys)
-    findings = [line for line in lines if line["type"] == "finding"]
+    names = [name for name, _ in uncovered.calls]
+    assert names.index("DeleteItem") < names.index("DescribeSubnets")
+    assert uncovered.called("DeleteItem")[0]["Key"] == {"Id": {"S": "turn"}}
+
+
+# ---- output and metric -----------------------------------------------------------
+
+
+def test_the_output_has_every_finding_and_a_summary(uncovered, invoke):
+    output = invoke(services=["s3"])
+    findings = json.loads(output["findings_json"])
     assert {(line["rule"], line["resource"], line["scope"]) for line in findings} == {
         ("missing-gateway-endpoint", "subnet-one", "s3"),
         ("missing-gateway-endpoint", "subnet-two", "s3"),
         ("nat-cross-az", "nat-0aaa", "use1-az6"),
     }
     assert {"severity", "message", "fix", "monthly_cost"} <= set(findings[0])
-    assert lines[-1]["type"] == "summary"
-    assert lines[-1]["findings"] == {"high": 0, "medium": 2, "info": 1}
-    assert lines[-1]["not_checked"] == 0
+    assert (output["high"], output["medium"], output["info"]) == (0, 2, 1)
+    assert json.loads(output["not_checked_json"]) == []
+    assert output["left_out"] == 0
 
 
 def test_the_metric_counts_findings_by_severity(uncovered, invoke):
@@ -303,9 +321,7 @@ def test_a_bad_config_file_exits_2(aws, cli, capsys, tmp_path):
     assert "servces" in capsys.readouterr().err
 
 
-def test_by_hand_writes_nothing_to_aws(uncovered, cli, monkeypatch):
-    monkeypatch.setenv("TOPIC_ARN", TOPIC)
-    monkeypatch.setenv("STATE_TABLE", "nat-watch")
+def test_by_hand_writes_nothing_to_aws(uncovered, cli):
     cli()
     writes = [name for name, _ in uncovered.calls if not name.startswith(("Describe", "Get", "List"))]
     assert writes == []

@@ -1,9 +1,8 @@
-# The checker: lambda/nat_watch.py, run every day and after a change to the
-# network. It can also be run by hand, with no Lambda at all.
+# The checker: runbooks/nat_watch.py, run every day and after a change to the
+# network. It can also be run by hand, with no AWS resources at all.
 
 locals {
-  # Packaged next to the code instead of in environment variables, which stop at
-  # 4 KB. An ignore list outgrows that.
+  # Output too, so that the same checks can be run by hand.
   config_json = jsonencode({
     services              = var.services
     idle_days             = var.idle_days
@@ -53,57 +52,57 @@ locals {
   )
 }
 
-data "archive_file" "checker" {
+resource "aws_ssm_document" "checker" {
   count = var.create_checker ? 1 : 0
 
-  type        = "zip"
-  output_path = "${path.module}/.build/${var.name}-${substr(sha256(local.config_json), 0, 12)}.zip"
+  name            = var.name
+  document_type   = "Automation"
+  document_format = "JSON"
+  tags            = var.tags
 
-  source {
-    filename = "nat_watch.py"
-    content  = file("${path.module}/lambda/nat_watch.py")
-  }
+  content = jsonencode({
+    schemaVersion = "0.3"
+    description   = "Reports VPC routes that cost money without breaking anything. Changes nothing it checks."
+    assumeRole    = "{{ AutomationAssumeRole }}"
+    parameters = {
+      AutomationAssumeRole = { type = "String", default = aws_iam_role.checker[0].arn }
+      Wait                 = { type = "String", default = "PT1S", description = "How long to sleep first, so that a burst of changes is over." }
+    }
+    mainSteps = [
+      {
+        name   = "Settle"
+        action = "aws:sleep"
+        inputs = { Duration = "{{ Wait }}" }
+      },
+      {
+        name           = "Check"
+        action         = "aws:executeScript"
+        timeoutSeconds = 600
+        isEnd          = true
+        inputs = {
+          Runtime = "python3.12"
+          Handler = "handler"
+          Script  = file("${path.module}/runbooks/nat_watch.py")
+          InputPayload = {
+            Name            = var.name
+            StateTable      = aws_dynamodb_table.state[0].name
+            TopicArn        = local.topic_arn
+            MetricNamespace = local.metric_namespace
+            ConfigJson      = local.config_json
+          }
+        }
+      },
+    ]
+  })
 
-  source {
-    filename = "config.json"
-    content  = local.config_json
-  }
-}
-
-resource "aws_lambda_function" "checker" {
-  count = var.create_checker ? 1 : 0
-
-  function_name    = var.name
-  description      = "Reports VPC routes that cost money without breaking anything. Read-only."
-  role             = aws_iam_role.checker[0].arn
-  runtime          = var.lambda_runtime
-  architectures    = ["arm64"]
-  handler          = "nat_watch.lambda_handler"
-  filename         = data.archive_file.checker[0].output_path
-  source_code_hash = data.archive_file.checker[0].output_base64sha256
-  memory_size      = 256
-  timeout          = 300
-
-  environment {
-    variables = {
-      NAME             = var.name
-      STATE_TABLE      = aws_dynamodb_table.state[0].name
-      TOPIC_ARN        = local.topic_arn
-      METRIC_NAMESPACE = local.metric_namespace
+  lifecycle {
+    precondition {
+      condition     = length(local.config_json) < 10000
+      error_message = "The settings have to stay under 10,000 characters, because they share a 64 KB runbook with the script. Shorten ignore: resource \"*\" ignores a whole rule."
     }
   }
 
-  tags = var.tags
-
-  depends_on = [aws_cloudwatch_log_group.checker, aws_iam_role_policy.checker]
-}
-
-resource "aws_cloudwatch_log_group" "checker" {
-  count = var.create_checker ? 1 : 0
-
-  name              = "/aws/lambda/${var.name}"
-  retention_in_days = var.log_retention_days
-  tags              = var.tags
+  depends_on = [aws_iam_role_policy.checker]
 }
 
 # What the last run found, so that a message goes out only when that changes.
@@ -130,7 +129,7 @@ resource "aws_dynamodb_table" "state" {
 # Permissions
 #
 # Everything on "*" is a read; none of these calls supports a narrower resource.
-# What the checker can write is its own log group, table, topic and namespace.
+# What the checker can write is its own table, topic and namespace.
 # ---------------------------------------------------------------------------
 
 resource "aws_iam_role" "checker" {
@@ -141,8 +140,9 @@ resource "aws_iam_role" "checker" {
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
-      Principal = { Service = "lambda.amazonaws.com" }
+      Principal = { Service = "ssm.amazonaws.com" }
       Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
     }]
   })
   tags = var.tags
@@ -186,15 +186,9 @@ resource "aws_iam_role_policy" "checker" {
           Condition = { StringEquals = { "cloudwatch:namespace" = local.metric_namespace } }
         },
         {
-          Sid      = "WriteItsOwnLog"
-          Effect   = "Allow"
-          Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-          Resource = "${aws_cloudwatch_log_group.checker[0].arn}:*"
-        },
-        {
           Sid      = "RememberTheLastRun"
           Effect   = "Allow"
-          Action   = ["dynamodb:GetItem", "dynamodb:PutItem"]
+          Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem"]
           Resource = aws_dynamodb_table.state[0].arn
         },
         {
@@ -214,10 +208,17 @@ resource "aws_iam_role_policy" "checker" {
       ],
       local.watches_changes ? [
         {
-          Sid      = "ReadChanges"
+          # Scoped to the document this fails at runtime. PassRole is the real limit.
+          Sid      = "StartACheck"
           Effect   = "Allow"
-          Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
-          Resource = aws_sqs_queue.changes[0].arn
+          Action   = ["ssm:StartAutomationExecution"]
+          Resource = "${local.automation_arn}:*"
+        },
+        {
+          Sid      = "AsItself"
+          Effect   = "Allow"
+          Action   = ["iam:PassRole"]
+          Resource = aws_iam_role.checker[0].arn
         },
       ] : [],
     )
@@ -240,63 +241,53 @@ resource "aws_cloudwatch_event_rule" "daily" {
 resource "aws_cloudwatch_event_target" "daily" {
   count = var.create_checker ? 1 : 0
 
-  rule = aws_cloudwatch_event_rule.daily[0].name
-  arn  = aws_lambda_function.checker[0].arn
-}
-
-resource "aws_lambda_permission" "daily" {
-  count = var.create_checker ? 1 : 0
-
-  statement_id  = "daily"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.checker[0].function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.daily[0].arn
+  rule     = aws_cloudwatch_event_rule.daily[0].name
+  arn      = "${local.automation_arn}:automation-definition/${aws_ssm_document.checker[0].name}:${aws_ssm_document.checker[0].latest_version}"
+  role_arn = aws_iam_role.start[0].arn
+  input    = jsonencode({ Wait = ["PT1S"] })
 }
 
 # ---------------------------------------------------------------------------
 # After a change
 #
 # One terraform apply makes dozens of these calls in a minute, and one check
-# after the last of them is enough. The queue does that with no code:
-#
-#   - every event becomes the same message, and a FIFO queue drops repeats of a
-#     message for 5 minutes after the first
-#   - the queue holds a message for 6 minutes, so the check starts after the
-#     5 minutes are over and sees every change whose message was dropped
-#   - one message group means one check at a time
-#
-# So there is at most one check every 5 minutes, and never one that is too early.
-# There is no dead-letter queue because the message carries nothing. If a check
-# fails it is tried again, and the next daily run does the same work anyway.
+# after the last of them is enough. Each call runs runbooks/turn.py. The first
+# takes the turn, with a conditional write to the table, and starts a check that
+# sleeps for 5 minutes. The rest find the turn taken and stop. The check gives
+# the turn back before it reads anything, so a later change starts another.
 # ---------------------------------------------------------------------------
 
-resource "aws_sqs_queue" "changes" {
+resource "aws_ssm_document" "changes" {
   count = local.watches_changes ? 1 : 0
 
-  name                        = "${var.name}-changes.fifo"
-  fifo_queue                  = true
-  content_based_deduplication = true
-  delay_seconds               = 360
-  visibility_timeout_seconds  = 1800 # AWS advises six times the function's timeout
-  message_retention_seconds   = 7200
-  sqs_managed_sse_enabled     = true
-  tags                        = var.tags
-}
+  name            = "${var.name}-changes"
+  document_type   = "Automation"
+  document_format = "JSON"
+  tags            = var.tags
 
-resource "aws_sqs_queue_policy" "changes" {
-  count = local.watches_changes ? 1 : 0
-
-  queue_url = aws_sqs_queue.changes[0].url
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [{
-      Sid       = "OnlyItsOwnRuleSends"
-      Effect    = "Allow"
-      Principal = { Service = "events.amazonaws.com" }
-      Action    = "sqs:SendMessage"
-      Resource  = aws_sqs_queue.changes[0].arn
-      Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.changes[0].arn } }
+  content = jsonencode({
+    schemaVersion = "0.3"
+    description   = "Starts one ${var.name} check for a burst of network changes."
+    assumeRole    = "{{ AutomationAssumeRole }}"
+    parameters = {
+      AutomationAssumeRole = { type = "String", default = aws_iam_role.checker[0].arn }
+    }
+    mainSteps = [{
+      name           = "TakeATurn"
+      action         = "aws:executeScript"
+      timeoutSeconds = 60
+      isEnd          = true
+      inputs = {
+        Runtime = "python3.12"
+        Handler = "handler"
+        Script  = file("${path.module}/runbooks/turn.py")
+        InputPayload = {
+          StateTable      = aws_dynamodb_table.state[0].name
+          DocumentName    = aws_ssm_document.checker[0].name
+          DocumentVersion = aws_ssm_document.checker[0].latest_version
+          Wait            = "PT5M"
+        }
+      }
     }]
   })
 }
@@ -320,46 +311,8 @@ resource "aws_cloudwatch_event_rule" "changes" {
 resource "aws_cloudwatch_event_target" "changes" {
   count = local.watches_changes ? 1 : 0
 
-  rule  = aws_cloudwatch_event_rule.changes[0].name
-  arn   = aws_sqs_queue.changes[0].arn
-  input = jsonencode({ check = "all" }) # the same every time, so repeats can be dropped
-
-  sqs_target {
-    message_group_id = "check"
-  }
-
-  depends_on = [aws_sqs_queue_policy.changes]
-}
-
-resource "aws_lambda_event_source_mapping" "changes" {
-  count = local.watches_changes ? 1 : 0
-
-  event_source_arn = aws_sqs_queue.changes[0].arn
-  function_name    = aws_lambda_function.checker[0].arn
-  batch_size       = 1
-
-  depends_on = [aws_iam_role_policy.checker]
-}
-
-# ---------------------------------------------------------------------------
-# The watcher needs watching. A run that fails sends no report, and no report
-# also means nothing changed.
-# ---------------------------------------------------------------------------
-
-resource "aws_cloudwatch_metric_alarm" "checker_errors" {
-  count = var.create_checker ? 1 : 0
-
-  alarm_name          = "${var.name}-checker-errors"
-  alarm_description   = "The ${var.name} checker failed, so its findings are out of date. Its log is in ${aws_cloudwatch_log_group.checker[0].name}."
-  namespace           = "AWS/Lambda"
-  metric_name         = "Errors"
-  dimensions          = { FunctionName = aws_lambda_function.checker[0].function_name }
-  statistic           = "Sum"
-  period              = 3600
-  evaluation_periods  = 1
-  comparison_operator = "GreaterThanThreshold"
-  threshold           = 0
-  treat_missing_data  = "notBreaching"
-  alarm_actions       = [local.topic_arn]
-  tags                = var.tags
+  rule     = aws_cloudwatch_event_rule.changes[0].name
+  arn      = "${local.automation_arn}:automation-definition/${aws_ssm_document.changes[0].name}:${aws_ssm_document.changes[0].latest_version}"
+  role_arn = aws_iam_role.start[0].arn
+  input    = jsonencode({ AutomationAssumeRole = [aws_iam_role.checker[0].arn] })
 }

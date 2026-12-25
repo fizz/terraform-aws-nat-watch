@@ -2,9 +2,10 @@
 
 Runs two ways from this one file:
 
-  * as the Lambda in terraform-aws-nat-watch: every day, and after a change to
-    subnets, routes, endpoints or NAT gateways. It logs the findings, publishes a
-    metric, and sends a message only when the set of findings changes.
+  * as an SSM Automation runbook in terraform-aws-nat-watch: every day, and after
+    a change to subnets, routes, endpoints or NAT gateways. It returns the
+    findings, publishes a metric, and sends a message only when the set of
+    findings changes.
   * by hand: python nat_watch.py --region us-east-1
 
 It reads AWS and reports. It never changes a route, a NAT gateway, a load
@@ -14,7 +15,6 @@ name (us-east-1a), because each account maps the names to different places.
 
 import argparse
 import json
-import os
 import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, fields, replace
@@ -29,7 +29,6 @@ SEVERITIES = ("info", "medium", "high")
 HOURS_PER_MONTH = 720  # 30 days, so a monthly figure here is a 30-day figure
 DAYS_PER_MONTH = 30
 GIB = 1024**3
-CONFIG_FILE = Path(__file__).with_name("config.json")  # Terraform packages it next to this file
 
 
 def utc_now():
@@ -959,7 +958,7 @@ def message_text(name, report, change):
     for position, block in enumerate(blocks):
         size += sum(len(line.encode()) + 1 for line in block)
         if size > MESSAGE_LIMIT:
-            lines.append(f"{len(blocks) - position} more in the log.")
+            lines.append(f"{len(blocks) - position} more in the output of this run.")
             break
         lines += block
     return "\n".join(lines)
@@ -1001,25 +1000,26 @@ def table_text(report):
 
 
 # ---------------------------------------------------------------------------
-# Lambda
+# Runbook
 # ---------------------------------------------------------------------------
 
 
-def lambda_handler(event, context):
-    """Check everything. The event only says when to run, never what to look at."""
-    name, table = os.environ["NAME"], os.environ["STATE_TABLE"]
-    config = Config.from_dict(json.loads(CONFIG_FILE.read_text()))
+def handler(event, context):
+    """Check everything. The event has the settings, never what changed."""
+    name, table = event["Name"], event["StateTable"]
+    config = Config.from_dict(json.loads(event["ConfigJson"]))
     session = boto3.Session()
-    report = run_checks(session, config)
-    log(report)
-    publish_metric(session, os.environ["METRIC_NAMESPACE"], name, report)
-
     dynamodb = session.client("dynamodb")
+    # Before reading anything: a change made from here on has to start another check.
+    dynamodb.delete_item(TableName=table, Key={"Id": {"S": "turn"}})
+    report = run_checks(session, config)
+    publish_metric(session, event["MetricNamespace"], name, report)
+
     item = dynamodb.get_item(TableName=table, Key={"Id": {"S": "last-run"}}, ConsistentRead=True).get("Item")
     change = compare(json.loads(item["Data"]["S"]) if item else {}, report, config)
     if change.new or change.resolved or change.not_checked:
         session.client("sns").publish(
-            TopicArn=os.environ["TOPIC_ARN"],
+            TopicArn=event["TopicArn"],
             Subject=subject_text(name, report, change),
             Message=message_text(name, report, change),
         )
@@ -1027,24 +1027,27 @@ def lambda_handler(event, context):
     dynamodb.put_item(
         TableName=table, Item={"Id": {"S": "last-run"}, "Data": {"S": json.dumps(change.state)}}
     )
+    return output(report)
 
 
-def log(report):
-    """One JSON line for each finding, so no line is near the log event size limit."""
+OUTPUT_LIMIT = 80_000  # bytes. aws:executeScript refuses more than 100 KB.
+
+
+def output(report):
+    """What the run leaves behind: the counts, and as many findings as fit, worst first."""
+    findings, size = [], 0
     for item in report.findings:
-        print(json.dumps({"type": "finding", **asdict(item)}))
-    for entry in report.not_checked:
-        print(json.dumps({"type": "not_checked", **asdict(entry)}))
-    print(
-        json.dumps(
-            {
-                "type": "summary",
-                "findings": {severity: report.count(severity) for severity in reversed(SEVERITIES)},
-                "not_checked": len(report.not_checked),
-                "ignored": report.ignored,
-            }
-        )
-    )
+        size += len(json.dumps(json.dumps(asdict(item)))) + 2  # it is JSON inside JSON
+        if size > OUTPUT_LIMIT:
+            break
+        findings.append(asdict(item))
+    return {
+        **{severity: report.count(severity) for severity in SEVERITIES},
+        "ignored": report.ignored,
+        "left_out": len(report.findings) - len(findings),
+        "findings_json": json.dumps(findings),
+        "not_checked_json": json.dumps([asdict(entry) for entry in report.not_checked]),
+    }
 
 
 def publish_metric(session, namespace, name, report):
