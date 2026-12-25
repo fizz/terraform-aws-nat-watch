@@ -29,7 +29,7 @@ Zones are compared by AZ ID (`use1-az4`), never by name (`us-east-1a`). AWS maps
 
 ```hcl
 module "nat_watch" {
-  source = "github.com/fizz/terraform-aws-nat-watch?ref=<commit SHA>"
+  source = "github.com/fizz/terraform-aws-nat-watch?ref=v1.0.0"
 
   managed_in = "github.com/your-org/infra, folder network"
 

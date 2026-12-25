@@ -1,7 +1,7 @@
 # Development only. The runbooks ship the files in runbooks/ and nothing else.
 [project]
 name = "nat-watch"
-version = "0.1.0"
+version = "1.0.0"
 description = "Checker for the terraform-aws-nat-watch module"
 requires-python = ">=3.12"
 dependencies = ["boto3>=1.42"]
