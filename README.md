@@ -1,6 +1,6 @@
 # terraform-aws-nat-watch
 
-Watches one AWS account and Region for VPC routes that work but cost money: S3 traffic through a NAT gateway, a NAT gateway in the wrong zone, a NAT gateway nobody uses. It reports what is new and what is fixed. It never changes your network.
+Watches one AWS account and Region for VPC routes that work but cost money: S3 traffic through a NAT gateway, a NAT gateway in the wrong zone, a NAT gateway nobody uses. It adds the free endpoint to a new subnet, tells you who is behind a NAT gateway alarm, and reports the rest.
 
 ## What it catches
 
@@ -257,7 +257,7 @@ The checks are Systems Manager Automation runbooks that EventBridge starts. They
 
 ## What it does not do
 
-- **It does not change anything it checks.** No route, NAT gateway, load balancer or attachment. The checker's role can read the network, write to its own table, topic and metric namespace, and start its own runbooks.
+- **It changes one thing: it adds free gateway endpoints to route tables.** By itself only where [nothing can break](#what-it-handles-by-itself), and never with `handle_new_subnets = false`. It does not touch your other routes, NAT gateways, load balancers or attachments. During an alarm it turns on one flow log of its own for 15 minutes, and deletes it.
 - **It sees traffic only while an alarm is on.** The daily check reads routes and CloudWatch totals. When an alarm names a Kubernetes node, the pod behind it is yours to find: pods usually leave the VPC with their node's address.
 - **One account, one Region.** Deploy a copy for each. Subnets shared from another account are left to the account that owns them.
 
