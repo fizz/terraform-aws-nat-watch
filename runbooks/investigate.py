@@ -7,6 +7,7 @@ changed since the last one.
 
 import ipaddress
 import json
+import math
 import re
 import time
 from datetime import UTC, datetime, timedelta
@@ -247,6 +248,9 @@ def the_culprit(ec2, story, clients, rate):
         f"So far: {so_far} in {story['hours']} hour{'' if story['hours'] == 1 else 's'}.",
         *advice,
     ]
+    # With the free endpoint this traffic never reaches the gateway, whatever the zone.
+    if not cause.startswith("free "):
+        lines += another_zone(ec2, story, person, worst["rate"])
     if person["ask"]:
         lines.append(f"Who to ask: {person['ask']}")
     if event["Last"] == person["name"]:
@@ -292,6 +296,40 @@ def explain(ec2, story, person, kind, target):
     return f"{target}, outside AWS", [
         f"{todo}no endpoint covers that address. Ask whether it has to move this much, this often, and "
         "keep a copy here if it is the same data every time."
+    ]
+
+
+def another_zone(ec2, story, person, rate):
+    """When would a NAT gateway in the client's own zone be cheaper? The recording knows its speed."""
+    event = story["event"]
+    gateways = ec2.describe_nat_gateways(NatGatewayIds=[story["nat"]])["NatGateways"]
+    home = gateways[0].get("SubnetId") if gateways else None
+    if not home or not person["subnet"]:  # a regional gateway is in no single zone
+        return []
+    wanted = [home, person["subnet"]]
+    zones = {
+        item["SubnetId"]: item["AvailabilityZone"]
+        for item in ec2.describe_subnets(Filters=[{"Name": "subnet-id", "Values": wanted}])["Subnets"]
+    }
+    here, there = zones.get(person["subnet"]), zones.get(home)
+    if not here or not there or here == there:
+        return []
+    crossing, month = float(event["CrossZonePrice"]), float(event["NatHourPrice"]) * HOURS_PER_MONTH
+    enough = month / crossing
+    hours = math.ceil(enough / rate)
+    text = (
+        f"It also crosses a zone: {person['name']} is in {here} and the gateway in {there}. "
+        f"That adds ${crossing:g} for every GB, or {money(rate * crossing)} an hour. "
+        f"A second NAT gateway, in {here}, costs ${month:,.2f} a month "
+        f"and pays for itself above {enough:,.0f} GB a month. "
+    )
+    if hours > HOURS_PER_MONTH:
+        return [text + "At this speed it never gets there, so one gateway is cheaper."]
+    return [
+        f"{text}At this speed that takes {hours} hour{'' if hours == 1 else 's'}. "
+        "If it runs longer than that every month, add one where your network is defined. "
+        "There is no button for it: a gateway costs money every hour, and it changes the "
+        "address that others see."
     ]
 
 
@@ -404,7 +442,7 @@ def money(dollars):
 
 def describe(ec2, nat_id, address):
     """Who has this address: the name a person would use, and where to find it."""
-    person = {"name": address, "long": address, "ask": "", "vpc": "", "table": ""}
+    person = {"name": address, "long": address, "ask": "", "vpc": "", "subnet": "", "table": ""}
     pages = ec2.get_paginator("describe_network_interfaces").paginate(
         Filters=[{"Name": "addresses.private-ip-address", "Values": [address]}]
     )
@@ -444,6 +482,7 @@ def describe(ec2, nat_id, address):
         "long": f"{name} ({', '.join([*details, subnet_id])})",
         "ask": ", ".join(f"{key}={value}" for key, value in sorted(tags.items()) if key.lower() in owners),
         "vpc": interface["VpcId"],
+        "subnet": subnet_id,
         "table": table_of(ec2, interface["VpcId"], subnet_id),
     }
 

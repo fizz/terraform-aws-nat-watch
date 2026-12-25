@@ -182,6 +182,10 @@ Common advice is one NAT gateway in each zone. For cost alone, that is often wro
 
 The volume it uses is a ceiling. CloudWatch counts bytes for the whole NAT gateway, not for each subnet, so the finding says "up to". Measure one zone's share with VPC flow logs before you build anything. [terraform-aws-vpc-flow-logs](https://github.com/fizz/terraform-aws-vpc-flow-logs) keeps them. This module doesn't need it: it makes its own short recording, and only during an alarm. It tells you who is burning it now, and the logs tell you who did last month.
 
+An alarm message can be exact, because it has the recording. When the machine it names is in another zone than the gateway, the message says what the crossing costs and how many hours at that speed would pay for a second gateway.
+
+No runbook adds one. A gateway costs money every hour, the new address has to go on other people's allow lists, and moving the route drops open connections. Next to the $0.045/GB for processing, the crossing is the small part of the bill, so moving less comes first. Add it where your network is defined.
+
 Cost is not the only reason to have two. If a zone must keep its internet access when another fails, it needs its own.
 
 A regional NAT gateway in automatic mode extends itself to each zone that has network interfaces, so this rule skips it. In manual mode it is judged by the zones it has addresses in.

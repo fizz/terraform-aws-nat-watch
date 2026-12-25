@@ -126,6 +126,8 @@ resource "aws_ssm_document" "investigate" {
             FixDocument     = var.create_checker ? aws_ssm_document.add_endpoint[0].name : "none"
             Introduction    = local.introduction
             PricePerGb      = tostring(var.prices.nat_gateway_gb)
+            NatHourPrice    = tostring(var.prices.nat_gateway_hour)
+            CrossZonePrice  = tostring(var.prices.cross_az_gb)
             Drill           = tostring(var.fire_drill)
           }
         }
@@ -183,6 +185,7 @@ resource "aws_iam_role_policy" "investigate" {
             "ec2:DescribeNetworkInterfaces",
             "ec2:DescribePrefixLists",
             "ec2:DescribeRouteTables",
+            "ec2:DescribeSubnets",
             "ec2:DescribeVpcEndpoints",
           ]
           Resource = "*"

@@ -130,6 +130,8 @@ EVENT = {
     "LogGroup": "/nat-watch/recordings",
     "Name": "nat-watch",
     "PricePerGb": "0.045",
+    "NatHourPrice": "0.045",
+    "CrossZonePrice": "0.01",
     "RecorderRoleArn": "arn:aws:iam::123456789012:role/recorder",
     "TagsJson": '{"Team": "infra"}',
     "Drill": "false",
@@ -374,6 +376,56 @@ def test_the_biggest_is_named_and_the_others_are_listed(name_it, account):
     subject, message = sent(account)
     assert subject.startswith("batch-worker-7 is burning $6.75 an hour")
     assert "75%" in message and "web-1" in message
+
+
+def test_another_zone_says_when_a_second_gateway_pays_for_itself(name_it, account):
+    account.subnet("subnet-far", "use1-az6")
+    account.route_tables[0]["Associations"].append({"Main": False, "SubnetId": "subnet-far"})
+    worker(account, subnet="subnet-far")
+    account.rows = moved("10.0.1.5", OUTSIDE, 150)
+    name_it()
+    _, message = sent(account)
+    assert "adds $0.01 for every GB, or $1.50 an hour" in message
+    assert "costs $32.40 a month and pays for itself above 3,240 GB a month" in message
+    assert "At this speed that takes 22 hours" in message
+    assert "no button" in message
+
+
+def test_too_slow_for_a_second_gateway_says_to_leave_it(name_it, account):
+    account.alarms[0]["Threshold"] = 1.0
+    account.subnet("subnet-far", "use1-az6")
+    worker(account, subnet="subnet-far")
+    account.rows = moved("10.0.1.5", OUTSIDE, 2)
+    name_it()
+    _, message = sent(account)
+    assert "At this speed it never gets there, so one gateway is cheaper" in message
+
+
+def test_the_same_zone_says_nothing_about_a_second_gateway(name_it, account):
+    worker(account)
+    account.rows = moved("10.0.1.5", OUTSIDE, 150)
+    name_it()
+    _, message = sent(account)
+    assert "zone" not in message
+
+
+def test_a_free_endpoint_comes_before_a_second_gateway(name_it, account):
+    account.subnet("subnet-far", "use1-az6")
+    account.route_table("rtb-far", [nat_route("nat-0aaa")], ["subnet-far"])
+    worker(account, subnet="subnet-far")
+    account.rows = moved("10.0.1.5", S3_HERE, 400, "S3")
+    name_it()
+    _, message = sent(account)
+    assert "rtb-far" in message and "second NAT gateway" not in message
+
+
+def test_a_regional_gateway_has_no_zone_to_be_away_from(name_it, account):
+    del account.nat_gateways[0]["SubnetId"]
+    worker(account)
+    account.rows = moved("10.0.1.5", OUTSIDE, 150)
+    name_it()
+    _, message = sent(account)
+    assert "second NAT gateway" not in message
 
 
 def test_a_lambda_function_is_named_by_its_name(name_it, account):
