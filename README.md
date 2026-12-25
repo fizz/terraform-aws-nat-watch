@@ -1,0 +1,267 @@
+# terraform-aws-nat-watch
+
+Watches one AWS account and Region for VPC routes that work but cost money: S3 traffic through a NAT gateway, a NAT gateway in the wrong zone, a NAT gateway nobody uses. It reports what is new and what is fixed. It never changes your network.
+
+## What it catches
+
+A new subnet gets a route table. The route table has a default route to a NAT gateway and no S3 gateway endpoint. Everything works. S3 answers, jobs finish, no alarm fires. Each GB of S3 traffic now costs $0.045 when it could cost nothing, and the first sign is a bill days later.
+
+AWS describes this in two posts, [part 1](https://aws.amazon.com/blogs/publicsector/part-1-best-practices-for-reducing-cross-az-and-nat-gateway-charges-in-amazon-vpc/) and [part 2](https://aws.amazon.com/blogs/publicsector/part-2-best-practices-for-reducing-cross-az-charges-when-using-aws-transit-gateway/). In their example one job read 10 TB from S3 and added about $550 in network charges. The posts end in checklists. A checklist works on the day someone reads it. This module goes through it every day, and again a few minutes after anyone changes a subnet, a route, an endpoint or a NAT gateway.
+
+| Rule | What it means | Severity |
+|---|---|---|
+| `missing-gateway-endpoint` | A subnet's default route is a NAT gateway, and its route table has no gateway endpoint for S3 or DynamoDB | medium; info if nothing runs in the subnet |
+| `nat-cross-az` | A subnet in use sends its traffic to a NAT gateway in another zone | medium above the break-even volume, info below it |
+| `nat-no-traffic` | A NAT gateway processed no bytes for 14 days | medium |
+| `nat-no-used-subnet` | No subnet in use has a route to the NAT gateway | info |
+| `lambda-outside-allowed-az` | A Lambda function can run in a zone you did not allow for its VPC | medium |
+| `efs-missing-mount-target` | An EFS file system has no mount target in a zone where its VPC has subnets in use | medium |
+| `tgw-attachment-missing-az` | A Transit Gateway attachment has no subnet in a zone where its VPC has subnets in use, so nothing there can reach the transit gateway | high |
+| `tgw-appliance-mode` | Appliance mode is off on the attachment of a VPC that has Gateway Load Balancer endpoints | high if the attachment's subnets route to one, else medium |
+| `gwlb-endpoint-other-az` | An attachment subnet routes to a Gateway Load Balancer endpoint in another zone | medium |
+| `gwlb-cross-zone` | A Gateway Load Balancer has cross-zone load balancing on | medium |
+
+Each finding has the rule, a severity, the resource id, one or two plain sentences, a suggested fix, and a monthly cost when there is something to base one on.
+
+Zones are compared by AZ ID (`use1-az4`), never by name (`us-east-1a`). AWS maps the names differently in each account, so the same name can be two places.
+
+## Usage
+
+```hcl
+module "nat_watch" {
+  source = "github.com/fizz/terraform-aws-nat-watch?ref=<commit SHA>"
+
+  emails = ["network@example.com"]
+
+  nat_gateways = {
+    main = { id = aws_nat_gateway.main.id }
+  }
+}
+```
+
+That creates the checker, an SNS topic, and one alarm for the NAT gateway. AWS sends each address a confirmation email, and the address receives nothing until someone confirms it. [examples/complete](examples/complete/main.tf) shows every part.
+
+**The change trigger needs CloudTrail.** API calls reach EventBridge only if a CloudTrail trail records management events in the Region. Without one, the daily check still runs. Set `check_on_change = false` if you have no trail.
+
+### Run it by hand
+
+The checker is one Python file that needs only boto3. It runs without the module, and by hand it writes nothing to AWS.
+
+```console
+$ python lambda/nat_watch.py --region us-east-1
+SEVERITY  RULE                      RESOURCE                  SCOPE     $/MONTH
+medium    missing-gateway-endpoint  subnet-0123456789abcdef0  s3
+medium    nat-no-traffic            nat-0123456789abcdef1               $32.40
+info      nat-cross-az              nat-0123456789abcdef0     use1-az6  $0.90
+...
+Not checked: EFS file systems (access denied to elasticfilesystem:DescribeFileSystems and DescribeMountTargets)
+```
+
+`--json` prints JSON. `--config` takes a file with the settings in the module's `config_json` output. The exit status is 0 when nothing was found, 1 for findings, and 2 for an error or anything that was not checked. Use Python 3.12 or later and a current boto3.
+
+## The NAT alarm adds two metrics
+
+The usual advice is an alarm on `BytesOutToDestination`. That metric counts what you send out. AWS bills what the NAT gateway processes in both directions, and most NAT traffic is downloads: image pulls, package installs, reads from S3.
+
+The metrics next to the bill, measured in two accounts:
+
+| | Account 1 | Account 2 |
+|---|---|---|
+| `BytesInFromSource` (upload) | 7.7 GB | 6.9 GB |
+| `BytesInFromDestination` (download) | 21.3 GB | 10.4 GB |
+| **Sum** | **29.0 GB** | **17.3 GB** |
+| **Billed `NatGateway-Bytes`** | **29.0 GB** | **17.3 GB** |
+| Share that `BytesOutToDestination` saw | 27% | 40% |
+
+So the alarm uses metric math: `BytesInFromSource` plus `BytesInFromDestination`, over an hour, in GB. The default threshold is 10 GB an hour, which is about $324 if it lasts a month. A NAT gateway that reports no data does not alarm.
+
+**A regional NAT gateway needs its zones.** It reports each metric under `NatGatewayId` and `AvailabilityZone` together. An alarm that names only the gateway has no data and never fires. List the zones, by name:
+
+```hcl
+nat_gateways = {
+  regional = {
+    id                 = aws_nat_gateway.regional.id
+    availability_zones = ["us-east-1a", "us-east-1b"]
+  }
+}
+```
+
+Include every zone the VPC uses. The alarm does not see a zone that is not in the list.
+
+## When a second NAT gateway is worth it
+
+Common advice is one NAT gateway in each zone. For cost alone, that is often wrong. In us-east-1 a second one costs $32.40 for a 30-day month before it carries a byte. Crossing a zone to reach the first costs $0.01/GB. The second pays for itself above **3,240 GB a month**.
+
+`nat-cross-az` does that sum with your `prices`. Below the break-even it says that one NAT gateway is the cheaper choice, at `info`. Above it, it says `medium`.
+
+The volume it uses is a ceiling. CloudWatch counts bytes for the whole NAT gateway, not for each subnet, so the finding says "up to". Measure one zone's share with VPC flow logs before you build anything.
+
+Cost is not the only reason to have two. If a zone must keep its internet access when another fails, it needs its own.
+
+A regional NAT gateway in automatic mode extends itself to each zone that has network interfaces, so this rule skips it. In manual mode it is judged by the zones it has addresses in.
+
+## What counts as in use
+
+Several rules ask whether a subnet is in use. It is if it has an attached network interface that belongs to something of yours: an instance, a task, a pod, a function, a database. Interfaces that AWS puts there to receive traffic do not count: NAT gateways, load balancers, VPC endpoints and EFS mount targets.
+
+Transit Gateway interfaces count for the NAT rules, because a central egress VPC sends other VPCs' traffic through them. They do not count for `missing-gateway-endpoint`, because a gateway endpoint serves only traffic that starts in its own VPC.
+
+## Messages
+
+You get a message when a finding is new, when it gets worse than it has been, and when it is resolved. You do not get the same list every day. The full list is always in the log, one JSON line for each finding, and in the `Findings` metric in the `NatWatch` namespace, by `Severity`.
+
+To compare with the last run, the checker keeps one item in a small DynamoDB table. An SSM parameter would be simpler, but it stops at 4 KB, which is about 50 findings.
+
+**Not checked is not clean.** If a call is denied, fails, or does not exist in your partition, the report says `Not checked:` with the reason. The findings that depend on it stay open. They are not reported as resolved. The `NotChecked` metric counts these.
+
+**Workloads that scale to zero.** A subnet with nothing in it looks unused. The checker remembers the worst severity of each open finding, so `missing-gateway-endpoint` on such a subnet is sent once, not every morning. Rules that look only at subnets in use (`nat-cross-az`, `nat-no-used-subnet`, `efs-missing-mount-target`, `tgw-attachment-missing-az`) do come and go with the workload. Set `notify_min_severity = "medium"` to drop the info ones, or use `ignore`.
+
+To leave out a finding you accept:
+
+```hcl
+ignore = [
+  { rule = "nat-cross-az", resource = "nat-0123456789abcdef0" },
+  { rule = "gwlb-cross-zone", resource = "*" }, # everywhere
+]
+```
+
+## Gateway endpoints
+
+The module can create the missing endpoints. It is off by default, and it is the only thing the module can add to your network. Gateway endpoints have no charge.
+
+```hcl
+gateway_endpoints = {
+  main = {
+    vpc_id          = aws_vpc.main.id
+    route_table_ids = aws_route_table.private[*].id
+    services        = ["s3", "dynamodb"]
+  }
+}
+```
+
+**If you already have an endpoint for that service, do not use this.** AWS refuses a second one on the same route table. Do one of these instead:
+
+- **The endpoint is in your Terraform.** Add the missing route table to its `route_table_ids`, or add an `aws_vpc_endpoint_route_table_association`. Use one way or the other for an endpoint, not both.
+- **Nobody manages it.** Import it into this module. List every route table it has now as well as the new ones, because the apply removes any you leave out. Read the plan before you apply it: it must create and destroy nothing.
+
+  ```hcl
+  import {
+    to = module.nat_watch.aws_vpc_endpoint.gateway["main-s3"]
+    id = "vpce-0123456789abcdef0"
+  }
+  ```
+
+Adding an endpoint changes the route to S3. Connections that are open at that moment can drop, and S3 then sees private addresses, so bucket policies that allow the NAT gateway's public IP stop matching. Check those policies first.
+
+## Budgets
+
+An alarm sees a bad hour. A budget sees a slow month. Both limits are in GB, not dollars:
+
+```hcl
+usage_budgets = {
+  nat_gateway_gb = 2000
+  cross_az_gb    = 5000
+}
+```
+
+The module derives the usage type from the provider's Region: `USW2-NatGateway-Bytes` in us-west-2, plain `NatGateway-Bytes` in us-east-1. The codes come from [AWS Region billing codes](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-region-billing-codes.html). Compare the `budget_usage_types` output with Cost Explorer, and set `nat_gateway_usage_types` or `cross_az_usage_types` if yours differ.
+
+AWS Budgets does not exist in GovCloud. The module refuses `usage_budgets` there with an error at plan time. GovCloud usage is billed through a commercial account, so create the budget in that account.
+
+## What it costs to run
+
+At us-east-1 list prices, about **$0.50 a month, plus $0.20 for each NAT gateway alarm**.
+
+| Part | A month |
+|---|---|
+| NAT gateway alarm | $0.10 for each metric: $0.20 zonal, $0.20 for each zone if regional |
+| Alarm on the checker's own errors | $0.10 |
+| Four custom metrics | about $0.05 with one run a day, because they are prorated by the hour; at most $1.20 |
+| SQS polling by Lambda | inside the free million requests, or about $0.30 when that is used up |
+| Lambda, DynamoDB, metric reads, logs | cents |
+| Budgets, gateway endpoints | nothing |
+
+## What it does not do
+
+- **It does not change anything it checks.** No route, NAT gateway, load balancer or attachment. The Lambda's role can read the network and write to its own log, table, topic and metric namespace.
+- **It does not see traffic.** It reads routes and CloudWatch totals. It cannot say how much of a NAT gateway's volume is S3, or which pod sent it. Use VPC flow logs for that.
+- **One account, one Region.** Deploy a copy for each. Subnets shared from another account are left to the account that owns them.
+
+Limits to know about:
+
+- Only the IPv4 default route `0.0.0.0/0` counts for `missing-gateway-endpoint`. Two half-routes, or a default route through a transit gateway to a central NAT, are not followed. In a hub and spoke network each spoke still needs its own gateway endpoints, and this does not check that.
+- An instance, task or pod can start in an empty subnet with no call that starts a check. The daily run finds it.
+- The checker does not cover FSx, S3 Files mount targets, or the zones of interface endpoints.
+- One Zone EFS file systems are skipped, because they can have only one mount target.
+- It does not know which clients mount a file system or need the transit gateway. Those findings say "if", and `ignore` is there for them.
+- Estimates use the prices you give, a 720-hour month, and 1 GB = 2^30 bytes.
+
+## Other tools
+
+These three are one-time audits. They are good at it, and they look at things this does not. Run one to clean up. Use this to hear about the next one.
+
+- [aws-vpc-endpoint-audit](https://github.com/moveeeax/aws-vpc-endpoint-audit) goes much further into endpoints: interface endpoints that nothing can reach, private DNS turned off, open endpoint policies. Use it to review endpoints you have, or as a gate in CI.
+- [aws-nat-gateway-audit](https://github.com/moveeeax/aws-nat-gateway-audit) lists NAT gateways with their cost, across many Regions at once, as a table, JSON or CSV. Use it for a one-time inventory, or for gateways that are nearly idle, not only those at zero.
+- [crossaz](https://github.com/leegun2000/crossaz) looks inside an EKS cluster and finds which service-to-service paths are billed for crossing zones. This module cannot see that. Use it if your cross-AZ charge comes from Kubernetes.
+
+AWS Compute Optimizer and Cost Optimization Hub also [recommend deleting unused NAT gateways](https://aws.amazon.com/blogs/aws-cloud-financial-management/announcing-unused-nat-gateway-recommendations-in-aws-compute-optimizer/). If you already read those, `nat-no-traffic` tells you nothing new.
+
+## How a burst of changes becomes one check
+
+One `terraform apply` can make dozens of network calls in a minute. EventBridge sends each one to a FIFO queue as the same message. The queue drops repeats for 5 minutes and holds the message for 6, so one check runs, and it runs after every change whose message was dropped. A steady stream of changes gives at most one check every 5 minutes.
+
+## Inputs
+
+| Name | Description | Default |
+|---|---|---|
+| `name` | Name for everything the module creates | `"nat-watch"` |
+| `tags` | Tags for every resource | `{}` |
+| `create_sns_topic` | Create the topic | `true` |
+| `sns_topic_arn` | An existing topic, when `create_sns_topic` is false | `null` |
+| `topic_kms_key_arn` | The key of an encrypted existing topic | `null` |
+| `emails` | Addresses subscribed to the created topic | `[]` |
+| `nat_gateways` | NAT gateways to alarm on: `id`, `gb_per_hour`, `availability_zones` | `{}` |
+| `nat_gb_per_hour` | Alarm threshold in GB an hour | `10` |
+| `create_checker` | Deploy the checker | `true` |
+| `schedule_expression` | When it runs | `"cron(0 13 * * ? *)"` |
+| `check_on_change` | Also run after a network change | `true` |
+| `services` | Services that must have a gateway endpoint | `["s3", "dynamodb"]` |
+| `idle_days` | Days without a byte before a NAT gateway is reported | `14` |
+| `prices` | `nat_gateway_hour`, `nat_gateway_gb`, `cross_az_gb`, in dollars | `0.045`, `0.045`, `0.01` |
+| `lambda_allowed_az_ids` | VPC id to the AZ IDs where its functions belong | `{}` |
+| `ignore` | Findings to leave out: `rule`, `resource` | `[]` |
+| `notify_min_severity` | Lowest severity that sends a message | `"info"` |
+| `log_retention_days` | How long the log is kept | `90` |
+| `lambda_runtime` | Python runtime | `"python3.14"` |
+| `gateway_endpoints` | Gateway endpoints to create: `vpc_id`, `route_table_ids`, `services` | `{}` |
+| `usage_budgets` | Monthly GB limits | `{}` |
+
+An existing topic needs a policy that lets `cloudwatch.amazonaws.com` publish, and `budgets.amazonaws.com` if you use budgets. The module does not edit the policy of a topic it did not create.
+
+## Outputs
+
+| Name | Description |
+|---|---|
+| `sns_topic_arn` | The topic everything reports to |
+| `nat_alarm_names` | The NAT gateway alarms |
+| `gateway_endpoint_ids` | The endpoints created |
+| `budget_usage_types` | The usage types each budget counts |
+| `function_name` | The checker Lambda |
+| `log_group_name` | Where every finding is logged |
+| `config_json` | The checker's settings, for `--config` |
+
+## Requirements
+
+Terraform 1.9 or later, the AWS provider 6.21 or later, and the archive provider 2.4 or later. ARNs follow the partition, so it works in GovCloud, except for budgets.
+
+The tests use mocked providers and a fake AWS account. They need no credentials:
+
+```sh
+terraform init -backend=false
+terraform test
+uv run pytest
+```
+
+## License
+
+MIT
