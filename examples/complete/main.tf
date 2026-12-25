@@ -20,7 +20,11 @@ provider "aws" {
 module "nat_watch" {
   source = "../.."
 
-  emails = ["network@example.com"]
+  # Whoever gets paged may never have heard of this. Every message tells them.
+  managed_in = "github.com/example/infra, folder network"
+
+  emails         = ["network@example.com", "finops@example.com"]
+  fire_topic_arn = "arn:aws:sns:us-west-2:123456789012:pager"
 
   # Alarms. The keys are yours; they name the alarms. Smoke at 10 GB an hour,
   # fire at 100, and each rings again while it stays on.

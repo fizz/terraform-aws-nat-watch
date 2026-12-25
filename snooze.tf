@@ -33,7 +33,7 @@ resource "aws_ssm_document" "snooze" {
 
   content = jsonencode({
     schemaVersion = "0.3"
-    description   = "Rings again while an alarm of ${var.name} stays on, with what it has cost so far."
+    description   = "Rings again while an alarm of ${var.name} stays on, with what it has cost so far. ${local.introduction}"
     assumeRole    = "{{ AutomationAssumeRole }}"
     parameters = {
       AutomationAssumeRole = { type = "String", default = aws_iam_role.snooze[0].arn }

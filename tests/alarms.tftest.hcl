@@ -31,6 +31,8 @@ mock_provider "aws" {
 }
 
 variables {
+  managed_in     = "github.com/example/infra, folder network"
+  fire_topic_arn = "arn:aws:sns:us-east-1:123456789012:loud"
   create_checker = false
   nat_gateways   = { main = { id = "nat-0123456789abcdef0" } }
 }
@@ -72,6 +74,12 @@ run "fire_below_smoke_is_refused" {
 
 run "fire_uses_the_smoke_topic_unless_told" {
   command = apply
+
+  variables {
+    fire_topic_arn = null
+  }
+
+  expect_failures = [check.fire_interrupts_somebody]
 
   assert {
     condition     = one(aws_cloudwatch_metric_alarm.nat["main-fire"].alarm_actions) == "arn:aws:sns:us-east-1:123456789012:nat-watch"

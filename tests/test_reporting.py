@@ -22,6 +22,7 @@ def invoke(aws, monkeypatch, session):
             "StateTable": "nat-watch",
             "TopicArn": TOPIC,
             "MetricNamespace": "NatWatch",
+            "Introduction": "nat-watch wrote this. Its code is in github.com/example/infra.",
             "ConfigJson": json.dumps(settings),
         }
         return nat_watch.handler(event, None)
@@ -47,6 +48,13 @@ def test_the_first_run_reports_what_is_there(uncovered, invoke):
     assert len(message["Subject"]) <= 100
     assert "subnet-one sends its s3 traffic" in message["Message"]
     assert "Fix: " in message["Message"]
+
+
+def test_the_report_ends_with_who_is_writing(uncovered, invoke):
+    invoke(services=["s3"])
+    assert uncovered.published[0]["Message"].endswith(
+        "nat-watch wrote this. Its code is in github.com/example/infra."
+    )
 
 
 def test_the_same_findings_send_nothing_the_next_day(uncovered, invoke):

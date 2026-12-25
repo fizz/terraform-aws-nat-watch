@@ -9,6 +9,17 @@ variable "name" {
   }
 }
 
+variable "managed_in" {
+  description = "Where the code that installs this module lives, such as \"github.com/your-org/infra, folder network\". It goes into every message, alarm and runbook, for whoever gets paged after you have left."
+  type        = string
+
+  # It ends up inside JSON, an SSM document and an alarm description.
+  validation {
+    condition     = can(regex("^[^\"\\\\{}<>[:cntrl:]]{5,200}$", var.managed_in))
+    error_message = "managed_in must be 5 to 200 characters on one line, without quotes, backslashes, braces or angle brackets."
+  }
+}
+
 variable "tags" {
   description = "Tags for every resource the module creates."
   type        = map(string)
@@ -65,7 +76,7 @@ variable "topic_kms_key_arn" {
 }
 
 variable "emails" {
-  description = "Addresses subscribed to the created topic. Each gets a confirmation email from AWS and receives nothing until it is confirmed."
+  description = "Addresses subscribed to the created topic. Give a team address or more than one person: an inbox stops being read when its owner leaves. Each gets a confirmation email from AWS and receives nothing until it is confirmed."
   type        = list(string)
   default     = []
 }
@@ -114,7 +125,7 @@ variable "nat_gb_per_hour" {
 }
 
 variable "fire_topic_arn" {
-  description = "A louder topic for the fire alarms, such as one that pages. Without it they go where the smoke alarms go."
+  description = "A louder topic for the fire alarms, such as one that pages. Without it they go where the smoke alarms go, and every plan warns you."
   type        = string
   default     = null
 }

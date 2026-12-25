@@ -949,7 +949,7 @@ def not_checked_line(entry):
 MESSAGE_LIMIT = 200_000  # bytes. SNS refuses a message above 256 KB.
 
 
-def message_text(name, report, change):
+def message_text(name, report, change, introduction):
     blocks = [[f"{name} in {report.region}, account {report.account}", ""]]
     blocks += [finding_lines(item) for item in change.new]
     blocks += [[f"Resolved: {key.replace('|', ' ').strip()}"] for key in change.resolved]
@@ -961,7 +961,7 @@ def message_text(name, report, change):
             lines.append(f"{len(blocks) - position} more in the output of this run.")
             break
         lines += block
-    return "\n".join(lines)
+    return "\n".join([*lines, "", introduction])
 
 
 def subject_text(name, report, change):
@@ -1021,7 +1021,7 @@ def handler(event, context):
         session.client("sns").publish(
             TopicArn=event["TopicArn"],
             Subject=subject_text(name, report, change),
-            Message=message_text(name, report, change),
+            Message=message_text(name, report, change, event["Introduction"]),
         )
     # Saved after the message is out. If publishing fails, the next run sends it.
     dynamodb.put_item(

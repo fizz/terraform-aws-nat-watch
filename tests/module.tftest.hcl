@@ -51,6 +51,11 @@ mock_provider "aws" {
   }
 }
 
+variables {
+  managed_in     = "github.com/example/infra, folder network"
+  fire_topic_arn = "arn:aws:sns:us-east-1:123456789012:loud"
+}
+
 # ---- defaults ---------------------------------------------------------------
 
 run "defaults_deploy_the_checker_and_nothing_on_the_network" {

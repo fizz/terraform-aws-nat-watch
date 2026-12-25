@@ -62,7 +62,7 @@ resource "aws_ssm_document" "checker" {
 
   content = jsonencode({
     schemaVersion = "0.3"
-    description   = "Reports VPC routes that cost money without breaking anything. Changes nothing it checks."
+    description   = "Reports VPC routes that cost money without breaking anything. Changes nothing it checks. ${local.introduction}"
     assumeRole    = "{{ AutomationAssumeRole }}"
     parameters = {
       AutomationAssumeRole = { type = "String", default = aws_iam_role.checker[0].arn }
@@ -88,6 +88,7 @@ resource "aws_ssm_document" "checker" {
             StateTable      = aws_dynamodb_table.state[0].name
             TopicArn        = local.topic_arn
             MetricNamespace = local.metric_namespace
+            Introduction    = local.introduction
             ConfigJson      = local.config_json
           }
         }
@@ -267,7 +268,7 @@ resource "aws_ssm_document" "changes" {
 
   content = jsonencode({
     schemaVersion = "0.3"
-    description   = "Starts one ${var.name} check for a burst of network changes."
+    description   = "Starts one ${var.name} check for a burst of network changes. ${local.introduction}"
     assumeRole    = "{{ AutomationAssumeRole }}"
     parameters = {
       AutomationAssumeRole = { type = "String", default = aws_iam_role.checker[0].arn }

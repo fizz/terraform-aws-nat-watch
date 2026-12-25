@@ -31,7 +31,10 @@ Zones are compared by AZ ID (`use1-az4`), never by name (`us-east-1a`). AWS maps
 module "nat_watch" {
   source = "github.com/fizz/terraform-aws-nat-watch?ref=<commit SHA>"
 
-  emails = ["network@example.com"]
+  managed_in = "github.com/your-org/infra, folder network"
+
+  emails         = ["network@example.com", "finops@example.com"]
+  fire_topic_arn = aws_sns_topic.pager.arn
 
   nat_gateways = {
     main = { id = aws_nat_gateway.main.id }
@@ -77,7 +80,11 @@ So far: $27.00 for 600 GB in 5 hours
 At this rate: $3,888 a month
 ```
 
-Send the fire alarms somewhere louder with `fire_topic_arn`. Change the times with `snooze_hours`. A ring costs $0.004, and a quiet alarm costs nothing extra.
+Send the fire alarms to something that interrupts a person, with `fire_topic_arn`. Without it they are one more email, and every plan warns you. A plan also warns you when only one address gets the alerts, because an inbox stops being read when its owner leaves.
+
+Whoever gets an alert may never have heard of this module. `managed_in` is required for that reason: every message, alarm and runbook says what it is, which account it is in, and where the code that installed it lives.
+
+Change the times with `snooze_hours`. A ring costs $0.004, and a quiet alarm costs nothing extra.
 
 ## When it rings
 
@@ -263,6 +270,7 @@ One `terraform apply` can make dozens of network calls in a minute. Each one sta
 | `create_sns_topic` | Create the topic | `true` |
 | `sns_topic_arn` | An existing topic, when `create_sns_topic` is false | `null` |
 | `topic_kms_key_arn` | The key of an encrypted existing topic | `null` |
+| `managed_in` | Where the code that installs this module lives, for whoever gets the alert | required |
 | `emails` | Addresses subscribed to the created topic | `[]` |
 | `nat_gateways` | NAT gateways to alarm on: `id`, `gb_per_hour`, `fire_gb_per_hour`, `availability_zones` | `{}` |
 | `nat_gb_per_hour` | The smoke limit in GB an hour; fire is ten times this | `10` |

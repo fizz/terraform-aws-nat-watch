@@ -17,12 +17,31 @@ data "aws_region" "current" {}
 data "aws_caller_identity" "current" {}
 
 locals {
-  partition  = data.aws_partition.current.partition
-  region     = data.aws_region.current.region
-  account_id = data.aws_caller_identity.current.account_id
-  topic_arn  = var.create_sns_topic ? aws_sns_topic.this[0].arn : var.sns_topic_arn
+  partition      = data.aws_partition.current.partition
+  region         = data.aws_region.current.region
+  account_id     = data.aws_caller_identity.current.account_id
+  fire_is_louder = var.fire_topic_arn != null && var.fire_topic_arn != var.sns_topic_arn
+
+  topic_arn = var.create_sns_topic ? aws_sns_topic.this[0].arn : var.sns_topic_arn
 
   fire_topic_arn = coalesce(var.fire_topic_arn, local.topic_arn)
+
+  # Whoever reads an alert did not install this, and whoever did may be gone.
+  introduction = "This comes from ${var.name}, a cost alarm in AWS account ${local.account_id}, ${local.region}. The code that installed it is in ${var.managed_in}. Change its limits or turn it off there."
+}
+
+check "somebody_is_listening" {
+  assert {
+    condition     = !(var.create_sns_topic && length(var.emails) == 1)
+    error_message = "Only one address gets these alerts, and it stops being read when its owner leaves. Add a team address to emails."
+  }
+}
+
+check "fire_interrupts_somebody" {
+  assert {
+    condition     = length(var.nat_gateways) == 0 || local.fire_is_louder
+    error_message = "The fire alarms go to the same place as the smoke alarms, where they are one more email. Set fire_topic_arn to a topic that pages somebody."
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -155,7 +174,7 @@ resource "aws_cloudwatch_metric_alarm" "nat" {
   for_each = local.nat_alarms
 
   alarm_name          = each.value.alarm_name
-  alarm_description   = "${var.fire_drill ? "FIRE DRILL, nothing is wrong. " : ""}${var.nat_gateways[each.value.gateway].id} processed more than ${each.value.limit} GB in an hour, upload and download together. Look for S3 or DynamoDB traffic that has no gateway endpoint, and for image pulls."
+  alarm_description   = "${var.fire_drill ? "FIRE DRILL, nothing is wrong. " : ""}${var.nat_gateways[each.value.gateway].id} processed more than ${each.value.limit} GB in an hour, upload and download together. Look for S3 or DynamoDB traffic that has no gateway endpoint, and for image pulls. ${local.introduction}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
 

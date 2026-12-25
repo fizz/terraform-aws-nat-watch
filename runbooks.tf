@@ -77,6 +77,6 @@ resource "aws_cloudwatch_event_target" "runbook_failed" {
 
   input_transformer {
     input_paths    = { runbook = "$.detail.Definition", run = "$.detail.ExecutionId", status = "$.detail.Status" }
-    input_template = "\"The runbook <runbook> ended as <status>, run <run>. Until it works again, no news from ${var.name} is not good news.\""
+    input_template = "\"The runbook <runbook> ended as <status>, run <run>. Until it works again, no news from ${var.name} is not good news. ${local.introduction}\""
   }
 }
