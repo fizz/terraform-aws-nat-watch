@@ -28,9 +28,9 @@ module "nat_watch" {
 
   # Alarms. The keys are yours; they name the alarms. Smoke at 10 GB an hour,
   # fire at 100, and each rings again while it stays on.
-  nat_gb_per_hour = 10
-  snooze_hours    = { smoke = 24, fire = 2 }
-  fire_drill      = false # true sets them all off, to see that the message arrives
+  nat_gb_per_hour   = 10
+  check_again_hours = { smoke = 24, fire = 2 }
+  fire_drill        = false # true sets them all off, to see that the message arrives
   nat_gateways = {
     zone-a = { id = "nat-0123456789abcdef0" }
     zone-b = { id = "nat-0123456789abcdef1", gb_per_hour = 40 } # nightly batch jobs

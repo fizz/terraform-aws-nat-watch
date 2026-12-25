@@ -130,14 +130,14 @@ variable "fire_topic_arn" {
   default     = null
 }
 
-variable "create_snooze" {
-  description = "Ring again while an alarm stays on, with what it has cost so far. CloudWatch itself sends one message and then nothing."
+variable "create_investigator" {
+  description = "When an alarm goes off, record the gateway's traffic for 15 minutes, delete the recording, and send the name of whoever is behind it, what it costs and what to do. While the alarm stays on it checks again."
   type        = bool
   default     = true
 }
 
-variable "snooze_hours" {
-  description = "How long until an alarm that is still on rings again."
+variable "check_again_hours" {
+  description = "How long until an alarm that is still on is investigated again."
   type = object({
     smoke = optional(number, 24)
     fire  = optional(number, 4)
@@ -146,13 +146,13 @@ variable "snooze_hours" {
   nullable = false
 
   validation {
-    condition     = alltrue([for hours in values(var.snooze_hours) : hours > 0 && hours < 168])
-    error_message = "Above 0 and under 168: a runbook can sleep for 7 days at most. To ring once only, set create_snooze to false."
+    condition     = alltrue([for hours in values(var.check_again_hours) : hours > 0 && hours < 168])
+    error_message = "Above 0 and under 168: a runbook can sleep for 7 days at most."
   }
 }
 
 variable "fire_drill" {
-  description = "Set off every NAT gateway alarm on purpose, to see that the message reaches somebody. The snooze rings every 5 minutes. Set it back to false and apply again for the real limits."
+  description = "Set off every NAT gateway alarm on purpose, to see that the message reaches somebody. The investigation runs too, every half an hour. Set it back to false and apply again for the real limits."
   type        = bool
   default     = false
 }

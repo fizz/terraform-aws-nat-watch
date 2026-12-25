@@ -1,13 +1,13 @@
 # NAT gateway and cross-AZ charges come from routes that work. Nothing fails, so
 # nothing alerts. This module watches for them:
 #
-#   main.tf       the topic everything reports to, and the NAT gateway alarms
-#   snooze.tf     rings again while an alarm stays on
-#   checker.tf    reads the network and reports what changed
-#   fix.tf        adds a missing gateway endpoint, by itself where nothing can break
-#   runbooks.tf   what starts those two, and what says so when one fails
-#   endpoints.tf  gateway endpoints, only where the caller asks for them
-#   budgets.tf    usage budgets, off by default
+#   main.tf         the topic everything reports to, and the NAT gateway alarms
+#   investigate.tf  finds out who is behind an alarm, and checks again while it is on
+#   checker.tf      reads the network and reports what changed
+#   fix.tf          adds a missing gateway endpoint, by itself where nothing can break
+#   runbooks.tf     what starts those three, and what says so when one fails
+#   endpoints.tf    gateway endpoints, only where the caller asks for them
+#   budgets.tf      usage budgets, off by default
 #
 # The one thing it changes by itself is a route table with nothing behind it, which
 # gets its free endpoint. handle_new_subnets = false turns that off. It never
@@ -177,7 +177,7 @@ resource "aws_cloudwatch_metric_alarm" "nat" {
   for_each = local.nat_alarms
 
   alarm_name          = each.value.alarm_name
-  alarm_description   = "${var.fire_drill ? "FIRE DRILL, nothing is wrong. " : ""}${var.nat_gateways[each.value.gateway].id} processed more than ${each.value.limit} GB in an hour, upload and download together. Look for S3 or DynamoDB traffic that has no gateway endpoint, and for image pulls. ${local.introduction}"
+  alarm_description   = "${var.fire_drill ? "FIRE DRILL, nothing is wrong. " : ""}${var.nat_gateways[each.value.gateway].id} processed more than ${each.value.limit} GB in an hour, upload and download together. ${local.investigates ? "Who is behind it follows in about 20 minutes. " : "Look for S3 or DynamoDB traffic that has no gateway endpoint, and for image pulls. "}${local.introduction}"
   comparison_operator = "GreaterThanThreshold"
   evaluation_periods  = 1
 

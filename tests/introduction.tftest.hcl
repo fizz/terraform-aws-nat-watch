@@ -55,7 +55,7 @@ run "every_runbook_says_it_too" {
 
   assert {
     condition = alltrue([
-      for document in concat(aws_ssm_document.checker, aws_ssm_document.changes, aws_ssm_document.snooze) :
+      for document in concat(aws_ssm_document.checker, aws_ssm_document.changes, aws_ssm_document.investigate, aws_ssm_document.add_endpoint) :
       strcontains(jsondecode(document.content).description, "github.com/example/infra, folder network")
     ])
     error_message = "Somebody finds these in the console with no idea where they came from."

@@ -62,29 +62,40 @@ Not checked: EFS file systems (access denied to elasticfilesystem:DescribeFileSy
 
 `--json` prints JSON. `--config` takes a file with the settings in the module's `config_json` output. The exit status is 0 when nothing was found, 1 for findings, and 2 for an error or anything that was not checked. Use Python 3.12 or later and a current boto3.
 
-## Smoke, fire and the snooze
+## Who is burning it
 
-CloudWatch sends one message when an alarm goes off. Then it says nothing for as long as the alarm stays on, however much money that is. So each NAT gateway gets two alarms, and both ring again until the traffic stops:
+"Your NAT gateway processed 400 GB" is not something you can act on. So when an alarm goes off, a runbook finds out who it is before it writes to you. It records the gateway's traffic for 15 minutes with a flow log, deletes the flow log, and sends this:
 
-| Alarm | Goes off above | Rings again |
+```text
+batch-worker-7 is burning $18.00 an hour: free S3 endpoint missing
+
+What it is: batch-worker-7 (i-0abc, 10.0.1.5, subnet-0def) moves 400 GB an hour through nat-0123.
+That is 97% of what the gateway carries, and 99% of it is S3 in this Region.
+Why it matters: a NAT gateway charges $0.045 for every GB. This costs $18.00 an hour, or
+$12,960 a month if nobody stops it. So far: $27.00 in 2 hours.
+What to do about it: S3 is free through a gateway endpoint. rtb-0456 has none. This runbook adds it.
+Its open connections to S3 drop once and have to retry, so pick the moment.
+
+  Open this and press Execute:
+  https://us-east-1.console.aws.amazon.com/systems-manager/automation/execute/...
+
+Who to ask: Owner=data-team
+```
+
+The message comes about 20 minutes after the alarm. CloudWatch's own email comes first, in case the runbook can't run. If the traffic stopped in the meantime, the message says that it's over and what it cost.
+
+The runbook then checks again for as long as the alarm stays on, and says who it is now:
+
+| Alarm | Goes off above | Checks again |
 |---|---|---|
 | smoke | `nat_gb_per_hour`, 10 GB an hour | once a day |
 | fire | ten times that | every 4 hours |
 
-Each ring says what it has cost so far:
-
-```text
-STILL BURNING, $27.00 so far: nat-watch-main-fire
-
-So far: $27.00 for 600 GB in 5 hours
-At this rate: $3,888 a month
-```
+Change the times with `check_again_hours`. A quiet alarm costs nothing extra. The recording holds addresses and byte counts, never contents, and its log group keeps them for one day.
 
 Send the fire alarms to something that interrupts a person, with `fire_topic_arn`. Without it they are one more email, and every plan warns you. A plan also warns you when only one address gets the alerts, because an inbox stops being read when its owner leaves.
 
 Whoever gets an alert may never have heard of this module. `managed_in` is required for that reason: every message, alarm and runbook says what it is, which account it is in, and where the code that installed it lives.
-
-Change the times with `snooze_hours`. A ring costs $0.004, and a quiet alarm costs nothing extra.
 
 ## What it handles by itself
 
@@ -100,11 +111,9 @@ Everything else is reported. For those, run the `<name>-add-endpoint` runbook yo
 
 If the endpoint is in your Terraform, add the route table there too, or your next apply takes it out again. The message says so. To have everything reported and nothing changed, set `handle_new_subnets = false`.
 
-## When it rings
+## If the traffic belongs there
 
-1. **Look for a missing free endpoint.** That is the usual cause: a new subnet or route table without its S3 gateway endpoint. The checker reports it by name. Add it, and that traffic is free.
-2. **If the endpoints are fine, find out who is downloading.** VPC flow logs show it. Stop it, cache it, or decide that it is worth the money.
-3. **If the traffic belongs there, raise the limit** for that gateway.
+Raise the limit for that gateway. The message tells you who it is and what it costs, and you decide that it's worth the money.
 
 A second NAT gateway is almost never the fix. See [the arithmetic](#when-a-second-nat-gateway-is-worth-it).
 
@@ -116,7 +125,7 @@ A new alarm that has never gone off is a guess. Set it off on purpose:
 fire_drill = true
 ```
 
-Apply, and every NAT gateway alarm goes off, marked `FIRE DRILL`. The snooze then rings every 5 minutes, so you won't forget to turn it off. When a message has reached somebody, set it back to `false` and apply again. The alarms go back to the real limits. Every plan warns you while the drill is on.
+Apply, and every NAT gateway alarm goes off, marked `FIRE DRILL`. The investigation runs too, and checks again every half an hour, so you see a real message about real traffic and you won't forget to turn it off. When a message has reached somebody, set it back to `false` and apply again. The alarms go back to the real limits. Every plan warns you while the drill is on.
 
 A gateway with a wrong id stays silent in a drill, because it has no data. The drill does not tell you whether your limit is a good one.
 
@@ -249,7 +258,7 @@ The checks are Systems Manager Automation runbooks that EventBridge starts. They
 ## What it does not do
 
 - **It does not change anything it checks.** No route, NAT gateway, load balancer or attachment. The checker's role can read the network, write to its own table, topic and metric namespace, and start its own runbooks.
-- **It does not see traffic.** It reads routes and CloudWatch totals. It cannot say how much of a NAT gateway's volume is S3, or which pod sent it. Use VPC flow logs for that.
+- **It sees traffic only while an alarm is on.** The daily check reads routes and CloudWatch totals. When an alarm names a Kubernetes node, the pod behind it is yours to find: pods usually leave the VPC with their node's address.
 - **One account, one Region.** Deploy a copy for each. Subnets shared from another account are left to the account that owns them.
 
 Limits to know about:
@@ -290,8 +299,8 @@ One `terraform apply` can make dozens of network calls in a minute. Each one sta
 | `nat_gateways` | NAT gateways to alarm on: `id`, `gb_per_hour`, `fire_gb_per_hour`, `availability_zones` | `{}` |
 | `nat_gb_per_hour` | The smoke limit in GB an hour; fire is ten times this | `10` |
 | `fire_topic_arn` | A louder topic for the fire alarms | `null` |
-| `create_snooze` | Ring again while an alarm stays on | `true` |
-| `snooze_hours` | Hours until the next ring: `smoke`, `fire` | `24`, `4` |
+| `create_investigator` | Find out who is behind an alarm, and check again while it stays on | `true` |
+| `check_again_hours` | Hours until the next check: `smoke`, `fire` | `24`, `4` |
 | `fire_drill` | Set off every NAT gateway alarm on purpose | `false` |
 | `create_checker` | Deploy the checker | `true` |
 | `schedule_expression` | When it runs | `"cron(0 13 * * ? *)"` |
