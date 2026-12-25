@@ -1,0 +1,154 @@
+# NAT gateway and cross-AZ charges come from routes that work. Nothing fails, so
+# nothing alerts. This module watches for them:
+#
+#   main.tf       the topic everything reports to, and the NAT gateway alarms
+#   checker.tf    the Lambda that reads the network and reports what changed
+#   endpoints.tf  gateway endpoints, only where the caller asks for them
+#   budgets.tf    usage budgets, off by default
+#
+# It never changes a route, a NAT gateway, a load balancer or an attachment.
+
+data "aws_partition" "current" {}
+
+data "aws_region" "current" {}
+
+data "aws_caller_identity" "current" {}
+
+locals {
+  partition  = data.aws_partition.current.partition
+  region     = data.aws_region.current.region
+  account_id = data.aws_caller_identity.current.account_id
+  topic_arn  = var.create_sns_topic ? aws_sns_topic.this[0].arn : var.sns_topic_arn
+}
+
+# ---------------------------------------------------------------------------
+# Topic
+#
+# Not encrypted with a KMS key. CloudWatch alarms and AWS Budgets cannot publish
+# through the AWS managed key, and a customer managed key belongs to the caller:
+# pass a topic of your own to use one.
+# ---------------------------------------------------------------------------
+
+resource "aws_sns_topic" "this" {
+  count = var.create_sns_topic ? 1 : 0
+
+  name = var.name
+  tags = var.tags
+}
+
+resource "aws_sns_topic_policy" "this" {
+  count = var.create_sns_topic ? 1 : 0
+
+  arn = aws_sns_topic.this[0].arn
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "AccountOwns"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:${local.partition}:iam::${local.account_id}:root" }
+        Action    = ["sns:Publish", "sns:Subscribe", "sns:GetTopicAttributes", "sns:SetTopicAttributes"]
+        Resource  = aws_sns_topic.this[0].arn
+      },
+      {
+        Sid    = "AlarmsAndBudgetsPublish"
+        Effect = "Allow"
+        # Budgets only when there is one. SNS refuses a policy that names a service
+        # principal the partition does not have, and GovCloud has no AWS Budgets.
+        Principal = {
+          Service = concat(
+            ["cloudwatch.amazonaws.com"],
+            length(local.usage_budgets) > 0 ? ["budgets.amazonaws.com"] : [],
+          )
+        }
+        Action    = ["sns:Publish"]
+        Resource  = aws_sns_topic.this[0].arn
+        Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
+      },
+    ]
+  })
+}
+
+resource "aws_sns_topic_subscription" "email" {
+  for_each = var.create_sns_topic ? toset(var.emails) : toset([])
+
+  topic_arn = aws_sns_topic.this[0].arn
+  protocol  = "email"
+  endpoint  = each.value
+}
+
+# ---------------------------------------------------------------------------
+# NAT gateway alarms
+#
+# AWS bills NatGateway-Bytes for every byte the gateway processes, in both
+# directions. Two metrics add up to it: BytesInFromSource (what your
+# subnets send) and BytesInFromDestination (what comes back). Compared with the
+# bill in two accounts:
+#
+#   BytesInFromSource  BytesInFromDestination  sum       billed
+#   7.7 GB             21.3 GB                 29.0 GB   29.0 GB
+#   6.9 GB             10.4 GB                 17.3 GB   17.3 GB
+#
+# The usual advice is one alarm on BytesOutToDestination. That counts uploads
+# only, so in those two accounts it saw 27% and 40% of the bill. Pulling images
+# and reading from S3 are downloads, and it misses them.
+# ---------------------------------------------------------------------------
+
+locals {
+  # One pair of metrics for each place the gateway reports from. A zonal gateway
+  # reports under NatGatewayId alone. A regional gateway reports only under
+  # NatGatewayId and AvailabilityZone together, so an alarm without the zone
+  # would have no data and would never fire.
+  nat_metrics = {
+    for name, nat in var.nat_gateways : name => [
+      for pair in setproduct(
+        length(nat.availability_zones) > 0 ? nat.availability_zones : [null],
+        ["BytesInFromSource", "BytesInFromDestination"],
+        ) : {
+        metric     = pair[1]
+        dimensions = merge({ NatGatewayId = nat.id }, pair[0] == null ? {} : { AvailabilityZone = pair[0] })
+      }
+    ]
+  }
+
+  nat_thresholds = { for name, nat in var.nat_gateways : name => coalesce(nat.gb_per_hour, var.nat_gb_per_hour) }
+}
+
+resource "aws_cloudwatch_metric_alarm" "nat" {
+  for_each = var.nat_gateways
+
+  alarm_name          = "${var.name}-${each.key}-gb-per-hour"
+  alarm_description   = "${each.value.id} processed more than ${local.nat_thresholds[each.key]} GB in an hour, upload and download together. Look for S3 or DynamoDB traffic that has no gateway endpoint, and for image pulls."
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = local.nat_thresholds[each.key]
+  evaluation_periods  = 1
+
+  # A deleted or parked gateway reports nothing. That must not page anyone.
+  treat_missing_data = "notBreaching"
+
+  metric_query {
+    id          = "gb"
+    label       = "GB processed in an hour"
+    expression  = "SUM(METRICS()) / 1073741824"
+    return_data = true
+  }
+
+  dynamic "metric_query" {
+    for_each = local.nat_metrics[each.key]
+    content {
+      id = "m${metric_query.key}"
+
+      metric {
+        namespace   = "AWS/NATGateway"
+        metric_name = metric_query.value.metric
+        dimensions  = metric_query.value.dimensions
+        period      = 3600
+        stat        = "Sum"
+      }
+    }
+  }
+
+  alarm_actions = [local.topic_arn]
+  ok_actions    = [local.topic_arn]
+  tags          = var.tags
+}
