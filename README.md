@@ -62,6 +62,8 @@ info      nat-cross-az              nat-0123456789abcdef0     use1-az6  $0.90
 Not checked: EFS file systems (access denied to elasticfilesystem:DescribeFileSystems and DescribeMountTargets)
 ```
 
+The last line means that your own AWS sign-in could not read EFS, so the script skipped that check. The role that the module creates has this permission.
+
 `--json` prints JSON. `--config` takes a file with the settings in the module's `config_json` output. The exit status is 0 when nothing was found, 1 for findings, and 2 for an error or anything that was not checked. Use Python 3.12 or later and a current boto3.
 
 ## Who is burning it
