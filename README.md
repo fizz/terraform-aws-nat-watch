@@ -30,7 +30,8 @@ Zones are compared by AZ ID (`use1-az4`), never by name (`us-east-1a`). AWS maps
 
 ```hcl
 module "nat_watch" {
-  source = "github.com/fizz/terraform-aws-nat-watch?ref=v1.0.0"
+  source  = "fizz/nat-watch/aws"
+  version = "~> 1.0"
 
   managed_in = "https://github.com/your-org/infra/tree/main/network"
 
@@ -267,7 +268,8 @@ GovCloud has no AWS Budgets, and `usage_budgets` is refused there at plan time. 
 
 ```hcl
 module "govcloud_budgets" {
-  source    = "github.com/fizz/terraform-aws-nat-watch//modules/usage-budgets?ref=v1.0.0"
+  source    = "fizz/nat-watch/aws//modules/usage-budgets"
+  version   = "~> 1.0"
   providers = { aws = aws.billing } # the commercial account that gets the bill
 
   usage_region   = "us-gov-east-1"
