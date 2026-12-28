@@ -2,6 +2,8 @@
 
 Watches one AWS account and Region for VPC routes that work but cost money: S3 traffic through a NAT gateway, a NAT gateway in the wrong zone, a NAT gateway nobody uses. It adds the free endpoint to a new subnet, tells you who is behind a NAT gateway alarm, gives you the button that deletes an unused NAT gateway, and reports the rest.
 
+The story behind it: [My NAT gateway was in perfect health and had never moved a byte](https://ferkakta.dev/put-out-alarms-not-fires/).
+
 ## What it catches
 
 A new subnet gets a route table. The route table has a default route to a NAT gateway and no S3 gateway endpoint. Everything works. S3 answers, jobs finish, no alarm fires. Each GB of S3 traffic now costs $0.045 when it could cost nothing, and the first sign is a bill days later.
